@@ -68,7 +68,10 @@ fn prefixBucketTiles(
   var carry: u32 = 0u;
   for (var chunk: u32 = 0u; chunk < numChunks; chunk = chunk + 1u) {
     let t = chunk * 256u + tid;
-    let val = select(0u, tileOffsets[base + t], t < numTiles);
+    var val: u32 = 0u;
+    if (t < numTiles) {
+      val = tileOffsets[base + t];
+    }
     wgScan[tid] = val;
     workgroupBarrier();
 

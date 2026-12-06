@@ -190,4 +190,120 @@ describe('PLY / Splat loader and 300K importance decimation', () => {
     expect(meta.proxyColliders?.boxes?.length).toBe(1);
     expect(meta.defaultLightProbe).toEqual([0.1, 0.6, 0.1]);
   });
+
+  it('handles UTF-8 comments in PLY header, rejects truncated buffers, and clamps out-of-range meta semanticIds', () => {
+    // Build PLY with multi-byte UTF-8 Chinese comment before end_header
+    const header = [
+      'ply',
+      'format binary_little_endian 1.0',
+      'comment 析光测试场景中文注释',
+      'element vertex 4',
+      'property float x',
+      'property float y',
+      'property float z',
+      'property float f_dc_0',
+      'property float f_dc_1',
+      'property float f_dc_2',
+      'property float opacity',
+      'property float scale_0',
+      'property float scale_1',
+      'property float scale_2',
+      'property float rot_0',
+      'property float rot_1',
+      'property float rot_2',
+      'property float rot_3',
+      'end_header\n',
+    ].join('\n');
+    const hb = new TextEncoder().encode(header);
+    const stride = 14 * 4;
+    const buf = new ArrayBuffer(hb.byteLength + 4 * stride);
+    new Uint8Array(buf, 0, hb.byteLength).set(hb);
+    const dv = new DataView(buf, hb.byteLength);
+    for (let i = 0; i < 4; i++) {
+      const o = i * stride;
+      dv.setFloat32(o + 0, i * 0.2, true);
+      dv.setFloat32(o + 4, 0, true);
+      dv.setFloat32(o + 8, 0, true);
+      dv.setFloat32(o + 12, 0.2, true);
+      dv.setFloat32(o + 16, 0.2, true);
+      dv.setFloat32(o + 20, 0.2, true);
+      dv.setFloat32(o + 24, i === 0 ? NaN : 2.0, true); // NaN opacity must sanitize safely
+      dv.setFloat32(o + 28, i === 0 ? NaN : -3.0, true);
+      dv.setFloat32(o + 32, -3.0, true);
+      dv.setFloat32(o + 36, -3.0, true);
+      dv.setFloat32(o + 40, 1.0, true);
+    }
+
+    const meta = parseMetaJson(
+      JSON.stringify({
+        semantics: [
+          { id: -5, name: 'BadNeg' },
+          { id: 999, name: 'BadHigh' },
+        ],
+        proxyColliders: {
+          boxes: [{ semanticId: 999, center: [0, 0, 0], halfExtents: [0.1, 0.1, 0.1] }],
+        },
+      }),
+    );
+
+    const scene = parsePlyBuffer(buf, 'utf8.ply', meta);
+    expect(scene.splats.count).toBe(4);
+    expect(Number.isFinite(scene.splats.opacities[0])).toBe(true);
+    expect(Number.isFinite(scene.splats.scales[0])).toBe(true);
+    for (const s of scene.semantics) {
+      expect(s.id).toBeGreaterThanOrEqual(0);
+      expect(s.id).toBeLessThan(64);
+    }
+    for (const g of scene.proxyGroups) {
+      expect(g.semanticId).toBeGreaterThanOrEqual(0);
+      expect(g.semanticId).toBeLessThan(64);
+    }
+
+    // Truncated PLY payload must throw a clear error instead of RangeError crash
+    const truncated = buf.slice(0, hb.byteLength + 12);
+    expect(() => parsePlyBuffer(truncated, 'truncated.ply')).toThrow(/truncated|incomplete/i);
+  });
+
+  it('decimates accurately in log-space even with extreme giant floater outliers and NaN inputs', () => {
+    const n = 200;
+    const arrays: SplatArrays = {
+      count: n,
+      shDegree: 0,
+      positions: new Float32Array(n * 3),
+      scales: new Float32Array(n * 3),
+      rotations: new Float32Array(n * 4),
+      opacities: new Float32Array(n),
+      sh0: new Float32Array(n * 3),
+      semanticIds: new Uint32Array(n),
+    };
+    for (let i = 0; i < n; i++) {
+      arrays.rotations[i * 4 + 3] = 1;
+      if (i === 0) {
+        // Extreme outlier floater 10,000x larger than rest
+        arrays.scales[0] = 50; arrays.scales[1] = 50; arrays.scales[2] = 50;
+        arrays.opacities[0] = 0.99;
+        arrays.semanticIds[0] = 2;
+      } else if (i === 1) {
+        arrays.scales[3] = NaN; arrays.scales[4] = NaN; arrays.scales[5] = NaN;
+        arrays.opacities[1] = NaN;
+        arrays.semanticIds[1] = 3;
+      } else {
+        const high = i >= 160;
+        const s = high ? 0.08 : 0.01;
+        arrays.scales[i * 3 + 0] = s;
+        arrays.scales[i * 3 + 1] = s;
+        arrays.scales[i * 3 + 2] = s;
+        arrays.opacities[i] = high ? 0.9 : 0.08;
+        arrays.semanticIds[i] = high ? 1 : 0;
+      }
+    }
+    const res = decimateSplats(arrays, 41);
+    expect(res.arrays.count).toBe(41);
+    let keptHigh = 0;
+    for (let i = 0; i < 41; i++) {
+      expect(Number.isFinite(res.arrays.opacities[i])).toBe(true);
+      if (res.arrays.semanticIds[i] === 1 || res.arrays.semanticIds[i] === 2) keptHigh++;
+    }
+    expect(keptHigh).toBe(41);
+  });
 });

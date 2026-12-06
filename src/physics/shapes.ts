@@ -212,8 +212,9 @@ function createTorusKnot(
     for (let j = 0; j < radialSegments; j++) {
       const a = i * ring + j;
       const b = (i + 1) * ring + j;
-      inds.push(a, b, a + 1);
-      inds.push(b, b + 1, a + 1);
+      // Outward CCW winding matching right-handed (T, N, B) frame where B = T x N
+      inds.push(a, a + 1, b);
+      inds.push(b, a + 1, b + 1);
     }
   }
 
@@ -363,9 +364,10 @@ function appendProxyPlaneGeometry(
   wirePos: number[],
 ): void {
   const n = vec3Normalize(plane.normal);
-  const ref: Vec3 = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-  const uAxis = vec3Normalize(vec3Cross(ref, n));
-  const vAxis = vec3Cross(n, uAxis);
+  // For horizontal planes (n = [0,1,0]), uAxis = +X (halfExtents[0]) and vAxis = -Z (halfExtents[1])
+  const ref: Vec3 = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [0, 0, 1];
+  const uAxis = vec3Normalize(vec3Cross(n, ref));
+  const vAxis = vec3Cross(uAxis, n);
   const [hw, hd] = plane.halfExtents;
   const pt = (u: number, v: number): Vec3 => [
     plane.point[0] + uAxis[0] * u + vAxis[0] * v,

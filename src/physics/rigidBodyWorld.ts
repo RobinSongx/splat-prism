@@ -332,10 +332,10 @@ export class RigidBodyWorld {
     // Only collide from top side down to modest slab thickness so objects can fall off table edge
     if (dist > body.radius || dist < -0.15) return false;
 
-    // Check lateral plane bounds
-    const ref: Vec3 = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-    const uAxis = vec3Normalize(vec3Cross(ref, n));
-    const vAxis = vec3Cross(n, uAxis);
+    // Check lateral plane bounds: uAxis = +X (halfExtents[0]), vAxis = -Z (halfExtents[1]) when n = +Y
+    const ref: Vec3 = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [0, 0, 1];
+    const uAxis = vec3Normalize(vec3Cross(n, ref));
+    const vAxis = vec3Cross(uAxis, n);
     const u = Math.abs(vec3Dot(rel, uAxis));
     const v = Math.abs(vec3Dot(rel, vAxis));
     if (u > plane.halfExtents[0] + body.radius * 0.5 || v > plane.halfExtents[1] + body.radius * 0.5) {

@@ -26,6 +26,15 @@ const TOOLS: Array<{ id: InteractionTool; label: string; hint: string }> = [
   { id: 'probe', label: '移动探针', hint: '左键点击场景迁移光照探针并重算 SH' },
 ];
 
+export function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function rgbToCss(rgb: [number, number, number]): string {
   const r = Math.min(255, Math.max(0, Math.round(Math.pow(Math.min(1, rgb[0]), 1 / 2.2) * 255)));
   const g = Math.min(255, Math.max(0, Math.round(Math.pow(Math.min(1, rgb[1]), 1 / 2.2) * 255)));
@@ -142,7 +151,7 @@ export class SplatPrismHud {
           <span>Virtual & Shadow</span><b>${t.gpuTimingsSupported ? `${t.virtualShadowMs.toFixed(2)} ms` : 'N/A'}</b>
           <span>Splat Raster</span><b>${t.gpuTimingsSupported ? `${t.splatRasterMs.toFixed(2)} ms` : 'N/A'}</b>
           <span>Composite</span><b>${t.gpuTimingsSupported ? `${t.compositeMs.toFixed(2)} ms` : 'N/A'}</b>
-          <span>GPU 适配器</span><b class="tele-adapter">${adapter}</b>
+          <span>GPU 适配器</span><b class="tele-adapter">${escapeHtml(adapter)}</b>
         </div>
         ${!t.gpuTimingsSupported ? '<div class="tele-note">当前浏览器未开放 timestamp-query，已自动显示帧率与总耗时</div>' : ''}
       `
@@ -187,6 +196,7 @@ export class SplatPrismHud {
     const selDef = selId !== null ? snap.scene.semantics.find((s) => s.id === selId) : null;
     const keyDir = snap.estimatedLighting.keyLightDir;
 
+    const prevScrollTop = this.dockBody.scrollTop;
     this.dockBody.innerHTML = `
       <section class="dock-sec">
         <div class="sec-title">1. 算法可视化通道（7 视图）</div>
@@ -197,7 +207,7 @@ export class SplatPrismHud {
         </div>
         ${
           snap.debugView === 'depth'
-            ? `<label class="slider-row"><span>深度可视化上限</span><input id="inp-depth-max" type="range" min="0.8" max="8" step="0.1" value="${snap.depthVisMax.toFixed(1)}" /><span>${snap.depthVisMax.toFixed(1)}m</span></label>`
+            ? `<label class="slider-row"><span>深度可视化上限</span><input id="inp-depth-max" type="range" min="0.8" max="8" step="0.1" value="${snap.depthVisMax.toFixed(1)}" /><span id="val-depth-max">${snap.depthVisMax.toFixed(1)}m</span></label>`
             : ''
         }
       </section>
@@ -254,11 +264,13 @@ export class SplatPrismHud {
           ${snap.scene.semantics
             .map((s) => {
               const st = snap.semanticStates[s.id];
+              if (!st) return '';
               const isSel = snap.selectedSemanticId === s.id;
+              const safeName = escapeHtml(s.name);
               return `
                 <div class="sem-item ${isSel ? 'selected' : ''} ${!st.visible ? 'hidden-cls' : ''}" data-sem-row="${s.id}">
                   <span class="sem-dot" style="background:${rgbToCss(s.color)}"></span>
-                  <span class="sem-name" title="${s.name}">${s.name}</span>
+                  <span class="sem-name" title="${safeName}">${safeName}</span>
                   <span class="sem-cnt">${(s.splatCount / 1000).toFixed(1)}K</span>
                   <button class="sem-btn ${!st.visible ? 'off' : ''}" data-sem-vis="${s.id}" title="显示/隐藏（联动碰撞体）">${st.visible ? '显' : '隐'}</button>
                   <button class="sem-btn ${st.isolated ? 'on' : ''}" data-sem-iso="${s.id}" title="孤立查看">孤</button>
@@ -272,7 +284,7 @@ export class SplatPrismHud {
             ? `
             <div class="sem-edit-box">
               <div class="sem-edit-head">
-                <span>编辑：${selDef.name}</span>
+                <span>编辑：${escapeHtml(selDef.name)}</span>
                 <label class="toggle-mini">
                   <input type="checkbox" id="chk-cut-exempt" ${selState.cutExempt ? 'checked' : ''} />
                   <span>剖切豁免</span>
@@ -281,7 +293,7 @@ export class SplatPrismHud {
               <label class="slider-row">
                 <span>Y 轴抬升</span>
                 <input id="inp-sem-y" type="range" min="-0.15" max="0.45" step="0.01" value="${selState.offset[1].toFixed(2)}" />
-                <span>${selState.offset[1].toFixed(2)}m</span>
+                <span id="val-sem-y">${selState.offset[1].toFixed(2)}m</span>
               </label>
             </div>
           `
@@ -331,7 +343,7 @@ export class SplatPrismHud {
             <label class="slider-row" style="margin-top:6px;">
               <span>剖切盒半径</span>
               <input id="inp-box-r" type="range" min="0.2" max="1.3" step="0.02" value="${((snap.slice.boxMax[0] - snap.slice.boxMin[0]) * 0.5).toFixed(2)}" />
-              <span>${((snap.slice.boxMax[0] - snap.slice.boxMin[0]) * 0.5).toFixed(2)}m</span>
+              <span id="val-box-r">${((snap.slice.boxMax[0] - snap.slice.boxMin[0]) * 0.5).toFixed(2)}m</span>
             </label>
           `
             : ''
@@ -345,6 +357,7 @@ export class SplatPrismHud {
       }
     `;
 
+    this.dockBody.scrollTop = prevScrollTop;
     this.bindDockHandlers(snap);
   }
 
@@ -354,8 +367,15 @@ export class SplatPrismHud {
         this.controller.setDebugView(btn.dataset.view as DebugViewMode),
       );
     });
-    this.dockBody.querySelector<HTMLInputElement>('#inp-depth-max')?.addEventListener('input', (e) => {
-      this.controller.setDepthVisMax(parseFloat((e.target as HTMLInputElement).value));
+    const inpDepth = this.dockBody.querySelector<HTMLInputElement>('#inp-depth-max');
+    const valDepth = this.dockBody.querySelector<HTMLElement>('#val-depth-max');
+    inpDepth?.addEventListener('input', (e) => {
+      const v = parseFloat((e.target as HTMLInputElement).value);
+      if (valDepth) valDepth.textContent = `${v.toFixed(1)}m`;
+      this.controller.setDepthVisMax(v, true);
+    });
+    inpDepth?.addEventListener('change', (e) => {
+      this.controller.setDepthVisMax(parseFloat((e.target as HTMLInputElement).value), false);
     });
 
     this.dockBody.querySelectorAll<HTMLButtonElement>('[data-tool]').forEach((btn) => {
@@ -413,8 +433,15 @@ export class SplatPrismHud {
       this.dockBody.querySelector<HTMLInputElement>('#chk-cut-exempt')?.addEventListener('change', () => {
         this.controller.toggleSemanticCutExempt(selId);
       });
-      this.dockBody.querySelector<HTMLInputElement>('#inp-sem-y')?.addEventListener('input', (e) => {
-        this.controller.setSemanticOffsetY(selId, parseFloat((e.target as HTMLInputElement).value));
+      const inpSemY = this.dockBody.querySelector<HTMLInputElement>('#inp-sem-y');
+      const valSemY = this.dockBody.querySelector<HTMLElement>('#val-sem-y');
+      inpSemY?.addEventListener('input', (e) => {
+        const y = parseFloat((e.target as HTMLInputElement).value);
+        if (valSemY) valSemY.textContent = `${y.toFixed(2)}m`;
+        this.controller.setSemanticOffsetY(selId, y, true);
+      });
+      inpSemY?.addEventListener('change', (e) => {
+        this.controller.setSemanticOffsetY(selId, parseFloat((e.target as HTMLInputElement).value), false);
       });
     }
 
@@ -436,22 +463,38 @@ export class SplatPrismHud {
       const n = snap.slice.planeNormal;
       this.controller.updateSlice({ planeNormal: [-n[0], -n[1], -n[2]] });
     });
-    this.dockBody.querySelector<HTMLInputElement>('#inp-slice-pos')?.addEventListener('input', (e) => {
+    const inpSlicePos = this.dockBody.querySelector<HTMLInputElement>('#inp-slice-pos');
+    const chkSweep = this.dockBody.querySelector<HTMLInputElement>('#chk-slice-sweep');
+    inpSlicePos?.addEventListener('input', (e) => {
       const d = parseFloat((e.target as HTMLInputElement).value);
       const n = snap.slice.planeNormal;
-      this.controller.updateSlice({ planeOrigin: [n[0] * d, n[1] * d, n[2] * d] }, false);
+      if (chkSweep) chkSweep.checked = false;
+      this.controller.updateSlice({ planeOrigin: [n[0] * d, n[1] * d, n[2] * d] }, false, true);
     });
-    this.dockBody.querySelector<HTMLInputElement>('#chk-slice-sweep')?.addEventListener('change', (e) => {
+    inpSlicePos?.addEventListener('change', (e) => {
+      const d = parseFloat((e.target as HTMLInputElement).value);
+      const n = snap.slice.planeNormal;
+      this.controller.updateSlice({ planeOrigin: [n[0] * d, n[1] * d, n[2] * d] }, false, false);
+    });
+    chkSweep?.addEventListener('change', (e) => {
       this.controller.updateSlice({}, (e.target as HTMLInputElement).checked);
     });
-    this.dockBody.querySelector<HTMLInputElement>('#inp-box-r')?.addEventListener('input', (e) => {
-      const r = parseFloat((e.target as HTMLInputElement).value);
+    const inpBoxR = this.dockBody.querySelector<HTMLInputElement>('#inp-box-r');
+    const valBoxR = this.dockBody.querySelector<HTMLElement>('#val-box-r');
+    const applyBoxR = (r: number, silent: boolean) => {
       const c = snap.scene.bounds.center;
-      this.controller.updateSlice({
-        boxMin: [c[0] - r, -0.05, c[2] - r * 0.8],
-        boxMax: [c[0] + r, Math.max(0.45, c[1] + r), c[2] + r * 0.8],
-      });
-    });
+      if (valBoxR) valBoxR.textContent = `${r.toFixed(2)}m`;
+      this.controller.updateSlice(
+        {
+          boxMin: [c[0] - r, -0.05, c[2] - r * 0.8],
+          boxMax: [c[0] + r, Math.max(0.45, c[1] + r), c[2] + r * 0.8],
+        },
+        undefined,
+        silent,
+      );
+    };
+    inpBoxR?.addEventListener('input', (e) => applyBoxR(parseFloat((e.target as HTMLInputElement).value), true));
+    inpBoxR?.addEventListener('change', (e) => applyBoxR(parseFloat((e.target as HTMLInputElement).value), false));
     this.dockBody.querySelector('#btn-back-desk')?.addEventListener('click', () => {
       void this.controller.reloadStudioDesk();
     });

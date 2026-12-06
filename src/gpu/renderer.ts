@@ -1313,8 +1313,9 @@ export class SplatPrismRenderer {
       this.device.queue.writeBuffer(this.objectUniformBuf, i * OBJECT_UNIFORM_STRIDE, uBuf);
     }
 
-    // Upload per-semantic proxy transforms (for Pass 1B real shadows & Pass 2 proxy occlusion)
-    for (let i = 0; i < this.proxyMeshes.length; i++) {
+    // Upload per-semantic proxy transforms (bounded to 64 slots matching proxyUniformBuf)
+    const proxyDrawCount = Math.min(this.proxyMeshes.length, 64);
+    for (let i = 0; i < proxyDrawCount; i++) {
       const pm = this.proxyMeshes[i];
       const st = this.semanticStates[pm.semanticId];
       const off = st ? st.offset : ([0, 0, 0] as Vec3);
@@ -1371,7 +1372,7 @@ export class SplatPrismRenderer {
       });
       p1b.setPipeline(this.realProxyShadowPipeline);
       p1b.setBindGroup(0, this.depthOnlyBg0);
-      for (let i = 0; i < this.proxyMeshes.length; i++) {
+      for (let i = 0; i < proxyDrawCount; i++) {
         const pm = this.proxyMeshes[i];
         // Skip ID 0 floor plane from self-occluding objects sitting on top; cast from elevated props!
         if (pm.semanticId === 0 || !pm.solidPosBuf || !pm.solidIdxBuf) continue;
@@ -1403,7 +1404,7 @@ export class SplatPrismRenderer {
       });
       p2a.setPipeline(this.proxyDepthPrePassPipeline);
       p2a.setBindGroup(0, this.depthOnlyBg0);
-      for (let i = 0; i < this.proxyMeshes.length; i++) {
+      for (let i = 0; i < proxyDrawCount; i++) {
         const pm = this.proxyMeshes[i];
         if (!pm.solidPosBuf || !pm.solidIdxBuf) continue;
         const st = this.semanticStates[pm.semanticId];
@@ -1518,7 +1519,7 @@ export class SplatPrismRenderer {
         },
       });
       p4a.setPipeline(
-        this.occlusionMode === 'splat-depth'
+        this.occlusionMode === 'splat-depth' && this.debugView !== 'depth'
           ? this.splatHybridDepthLessPipeline
           : this.splatHybridDepthAlwaysPipeline,
       );
@@ -1650,6 +1651,21 @@ export class SplatPrismRenderer {
     this.gizmoLineBuf.destroy();
     this.probeSphereVertBuf.destroy();
     this.probeSphereIdxBuf.destroy();
+    this.splatRawBuf?.destroy();
+    this.splatShRestBuf?.destroy();
+    this.projectedBuf?.destroy();
+    this.sortKeysBuf?.destroy();
+    this.sortValsBuf?.destroy();
+    for (const mesh of this.virtualMeshes.values()) {
+      mesh.vertexBuf.destroy();
+      mesh.indexBuf.destroy();
+    }
+    this.virtualMeshes.clear();
+    for (const pm of this.proxyMeshes) {
+      pm.solidPosBuf?.destroy();
+      pm.solidIdxBuf?.destroy();
+    }
+    this.proxyMeshes = [];
     this.virtualShadowTex.destroy();
     this.realShadowTex.destroy();
     this.virtualColorTex?.destroy();

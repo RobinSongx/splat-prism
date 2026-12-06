@@ -168,5 +168,8 @@ export class GpuPassTimer {
     this.querySet?.destroy();
     this.resolveBuf?.destroy();
     this.readBuf?.destroy();
+    this.querySet = null;
+    this.resolveBuf = null;
+    this.readBuf = null;
   }
 }

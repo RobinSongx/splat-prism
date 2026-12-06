@@ -49,6 +49,13 @@ export class LightProbeEstimator {
 
   private latestLighting: EstimatedLighting = createNeutralDefaultLighting();
   private readingBack = false;
+  private pendingRequest: {
+    probePos: Vec3;
+    splatCount: number;
+    shDegree: number;
+    anyIsolated: boolean;
+    renderFace: ProbeFaceRenderCallback;
+  } | null = null;
 
   constructor(device: GPUDevice) {
     this.device = device;
@@ -138,84 +145,120 @@ export class LightProbeEstimator {
     anyIsolated: boolean,
     renderFace: ProbeFaceRenderCallback,
   ): Promise<EstimatedLighting> {
-    if (this.readingBack) return this.latestLighting;
+    if (this.readingBack) {
+      this.pendingRequest = {
+        probePos: [...probePos],
+        splatCount,
+        shDegree,
+        anyIsolated,
+        renderFace,
+      };
+      return this.latestLighting;
+    }
     this.readingBack = true;
 
     try {
-      const near = 0.04;
-      const far = 25.0;
-      const baseProj = mat4PerspectiveZeroToOne(Math.PI / 2, 1.0, near, far);
-      // Negate proj column 0 to align RH camera view with WebGPU/Vulkan cube face UV parity
-      const cubeProj = new Float32Array(baseProj);
-      cubeProj[0] = -cubeProj[0];
-      const focal = PROBE_SIZE * 0.5;
-
-      // Render each of the 6 cubemap faces sequentially using the shared 3DGS sort/raster buffers
-      for (let f = 0; f < 6; f++) {
-        const face = FACE_BASES[f];
-        const view = mat4LookAt(probePos, vec3Add(probePos, face.dir), face.up);
-        const vp = mat4Multiply(cubeProj, view);
-        const invVp = mat4Invert(vp) ?? cubeProj;
-
-        const camBytes = packCameraUniform({
-          view,
-          proj: cubeProj,
-          viewProj: vp,
-          invViewProj: invVp,
-          cameraPos: probePos,
-          viewport: [PROBE_SIZE, PROBE_SIZE],
-          near,
-          far,
-          focal: [-focal, focal],
-          splatCount,
-          shDegree,
-          anyIsolated,
-        });
-
-        const encoder = this.device.createCommandEncoder({ label: `probeFace_${f}` });
-        renderFace(encoder, this.faceViews[f], camBytes);
-        this.device.queue.submit([encoder.finish()]);
-      }
-
-      // Compute L2 SH + Key Light reduction over 64x64x6 cubemap on GPU
-      const enc = this.device.createCommandEncoder({ label: 'probeReduce' });
-      const pass = enc.beginComputePass({ label: 'lightReducePass' });
-      pass.setBindGroup(0, this.reduceBindGroup);
-      pass.setPipeline(this.reducePipeline);
-      pass.dispatchWorkgroups(6);
-      pass.setPipeline(this.mergePipeline);
-      pass.dispatchWorkgroups(1);
-      pass.end();
-      enc.copyBufferToBuffer(this.finalOutBuf, 0, this.readbackBuf, 0, 16 * 16);
-      this.device.queue.submit([enc.finish()]);
-
-      await this.readbackBuf.mapAsync(GPUMapMode.READ);
-      const out = new Float32Array(this.readbackBuf.getMappedRange().slice(0));
-      this.readbackBuf.unmap();
-
-      const shCoefficients = new Float32Array(27);
-      for (let k = 0; k < 9; k++) {
-        shCoefficients[k * 3 + 0] = out[k * 4 + 0];
-        shCoefficients[k * 3 + 1] = out[k * 4 + 1];
-        shCoefficients[k * 3 + 2] = out[k * 4 + 2];
-      }
-
-      const keyLightDir = vec3Normalize([out[36], out[37], out[38]]);
-      const shadowStrength = out[39];
-      const keyLightColor: Vec3 = [out[40], out[41], out[42]];
-      const ambientColor: Vec3 = [out[44], out[45], out[46]];
-
-      this.latestLighting = {
-        shCoefficients,
-        keyLightDir,
-        keyLightColor,
-        ambientColor,
-        shadowStrength,
+      let current: {
+        probePos: Vec3;
+        splatCount: number;
+        shDegree: number;
+        anyIsolated: boolean;
+        renderFace: ProbeFaceRenderCallback;
+      } | null = {
+        probePos: [...probePos],
+        splatCount,
+        shDegree,
+        anyIsolated,
+        renderFace,
       };
+
+      while (current) {
+        this.pendingRequest = null;
+        await this.runSingleCapture(current);
+        current = this.pendingRequest;
+      }
       return this.latestLighting;
     } finally {
       this.readingBack = false;
     }
+  }
+
+  private async runSingleCapture(req: {
+    probePos: Vec3;
+    splatCount: number;
+    shDegree: number;
+    anyIsolated: boolean;
+    renderFace: ProbeFaceRenderCallback;
+  }): Promise<void> {
+    const { probePos, splatCount, shDegree, anyIsolated, renderFace } = req;
+    const near = 0.04;
+    const far = 25.0;
+    const baseProj = mat4PerspectiveZeroToOne(Math.PI / 2, 1.0, near, far);
+    // Negate proj column 0 to align RH camera view with WebGPU/Vulkan cube face UV parity
+    const cubeProj = new Float32Array(baseProj);
+    cubeProj[0] = -cubeProj[0];
+    const focal = PROBE_SIZE * 0.5;
+
+    for (let f = 0; f < 6; f++) {
+      const face = FACE_BASES[f];
+      const view = mat4LookAt(probePos, vec3Add(probePos, face.dir), face.up);
+      const vp = mat4Multiply(cubeProj, view);
+      const invVp = mat4Invert(vp) ?? cubeProj;
+
+      const camBytes = packCameraUniform({
+        view,
+        proj: cubeProj,
+        viewProj: vp,
+        invViewProj: invVp,
+        cameraPos: probePos,
+        viewport: [PROBE_SIZE, PROBE_SIZE],
+        near,
+        far,
+        focal: [-focal, focal],
+        splatCount,
+        shDegree,
+        anyIsolated,
+      });
+
+      const encoder = this.device.createCommandEncoder({ label: `probeFace_${f}` });
+      renderFace(encoder, this.faceViews[f], camBytes);
+      this.device.queue.submit([encoder.finish()]);
+    }
+
+    const enc = this.device.createCommandEncoder({ label: 'probeReduce' });
+    const pass = enc.beginComputePass({ label: 'lightReducePass' });
+    pass.setBindGroup(0, this.reduceBindGroup);
+    pass.setPipeline(this.reducePipeline);
+    pass.dispatchWorkgroups(6);
+    pass.setPipeline(this.mergePipeline);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    enc.copyBufferToBuffer(this.finalOutBuf, 0, this.readbackBuf, 0, 16 * 16);
+    this.device.queue.submit([enc.finish()]);
+
+    await this.readbackBuf.mapAsync(GPUMapMode.READ);
+    const out = new Float32Array(this.readbackBuf.getMappedRange().slice(0));
+    this.readbackBuf.unmap();
+
+    const shCoefficients = new Float32Array(27);
+    for (let k = 0; k < 9; k++) {
+      shCoefficients[k * 3 + 0] = out[k * 4 + 0];
+      shCoefficients[k * 3 + 1] = out[k * 4 + 1];
+      shCoefficients[k * 3 + 2] = out[k * 4 + 2];
+    }
+
+    const keyLightDir = vec3Normalize([out[36], out[37], out[38]]);
+    const shadowStrength = out[39];
+    const keyLightColor: Vec3 = [out[40], out[41], out[42]];
+    const ambientColor: Vec3 = [out[44], out[45], out[46]];
+
+    this.latestLighting = {
+      shCoefficients,
+      keyLightDir,
+      keyLightColor,
+      ambientColor,
+      shadowStrength,
+    };
   }
 
   destroy(): void {

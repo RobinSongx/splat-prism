@@ -1,6 +1,6 @@
+import { SH_C0 } from '../math/sh';
 import { quatFromEulerDeg, quatMultiply, quatNormalize, quatRotateVec3, type Vec3 } from '../math/vec';
 import { onboardRawSplats } from './autoOnboarding';
-import { SH_C0 } from '../math/sh';
 import type { LoadNotice, MetaJson, SceneData, SplatArrays } from './types';
 
 export const MAX_SPLATS = 300_000;
@@ -30,6 +30,10 @@ const PLY_TYPE_SIZE: Record<string, number> = {
   double: 8,
   float64: 8,
 };
+
+function safeFinite(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
 
 function readPlyValue(view: DataView, byteOffset: number, type: string): number {
   switch (type) {
@@ -62,6 +66,71 @@ function readPlyValue(view: DataView, byteOffset: number, type: string): number 
   }
 }
 
+/**
+ * Selects top `maxCount` indices by positive importance scores using log-space histogram binning,
+ * immune to giant floater outliers and non-finite inputs.
+ */
+function selectTopIndicesLogSpace(scores: Float32Array, maxCount: number): Uint32Array {
+  const n = scores.length;
+  const logScores = new Float32Array(n);
+  let minLog = Infinity;
+  let maxLog = -Infinity;
+
+  for (let i = 0; i < n; i++) {
+    const raw = scores[i];
+    const s = Number.isFinite(raw) && raw > 0 ? raw : 1e-12;
+    const ls = Math.log(Math.max(1e-12, s));
+    logScores[i] = ls;
+    if (ls < minLog) minLog = ls;
+    if (ls > maxLog) maxLog = ls;
+  }
+
+  const kept = new Uint32Array(maxCount);
+  if (!Number.isFinite(minLog) || !Number.isFinite(maxLog) || maxLog - minLog < 1e-9) {
+    const step = n / maxCount;
+    for (let i = 0; i < maxCount; i++) kept[i] = Math.floor(i * step);
+    return kept;
+  }
+
+  const bins = 4096;
+  const hist = new Uint32Array(bins);
+  const invRange = (bins - 1) / (maxLog - minLog);
+  for (let i = 0; i < n; i++) {
+    const b = Math.min(bins - 1, Math.max(0, Math.floor((logScores[i] - minLog) * invRange)));
+    hist[b]++;
+  }
+
+  let acc = 0;
+  let cutoffBin = 0;
+  for (let b = bins - 1; b >= 0; b--) {
+    acc += hist[b];
+    if (acc >= maxCount) {
+      cutoffBin = b;
+      break;
+    }
+  }
+
+  let write = 0;
+  for (let i = 0; i < n && write < maxCount; i++) {
+    const b = Math.min(bins - 1, Math.max(0, Math.floor((logScores[i] - minLog) * invRange)));
+    if (b > cutoffBin) {
+      kept[write++] = i;
+    }
+  }
+  if (write < maxCount) {
+    const border: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const b = Math.min(bins - 1, Math.max(0, Math.floor((logScores[i] - minLog) * invRange)));
+      if (b === cutoffBin) border.push(i);
+    }
+    border.sort((a, b) => logScores[b] - logScores[a]);
+    for (let k = 0; k < border.length && write < maxCount; k++) {
+      kept[write++] = border[k];
+    }
+  }
+  return kept;
+}
+
 export function decimateSplats(
   arrays: SplatArrays,
   maxCount: number = MAX_SPLATS,
@@ -71,71 +140,16 @@ export function decimateSplats(
     return { arrays, originalCount: n, decimated: false };
   }
 
-  // Compute visual importance score = opacity * cbrt(sx * sy * sz)
   const scores = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    const sx = arrays.scales[i * 3 + 0];
-    const sy = arrays.scales[i * 3 + 1];
-    const sz = arrays.scales[i * 3 + 2];
-    const vol = Math.max(1e-12, sx * sy * sz);
-    scores[i] = arrays.opacities[i] * Math.cbrt(vol);
+    const op = safeFinite(arrays.opacities[i], 0);
+    const sx = Math.max(1e-6, safeFinite(arrays.scales[i * 3 + 0], 1e-6));
+    const sy = Math.max(1e-6, safeFinite(arrays.scales[i * 3 + 1], 1e-6));
+    const sz = Math.max(1e-6, safeFinite(arrays.scales[i * 3 + 2], 1e-6));
+    scores[i] = Math.max(0, op) * Math.cbrt(sx * sy * sz);
   }
 
-  // O(N) quickselect-style histogram threshold to pick top maxCount splats quickly
-  const indices = new Uint32Array(n);
-  for (let i = 0; i < n; i++) indices[i] = i;
-  // Sort descending by visual importance (for <= 2.5M points typed-array sort is ~150-350ms,
-  // or partial bucket selection keeps it crisp & deterministic)
-  let minScore = Infinity;
-  let maxScore = -Infinity;
-  for (let i = 0; i < n; i++) {
-    const s = scores[i];
-    if (s < minScore) minScore = s;
-    if (s > maxScore) maxScore = s;
-  }
-
-  const kept = new Uint32Array(maxCount);
-  if (maxScore - minScore < 1e-12) {
-    const step = n / maxCount;
-    for (let i = 0; i < maxCount; i++) kept[i] = Math.floor(i * step);
-  } else {
-    const bins = 4096;
-    const hist = new Uint32Array(bins);
-    const invRange = (bins - 1) / (maxScore - minScore);
-    for (let i = 0; i < n; i++) {
-      const b = Math.min(bins - 1, Math.max(0, Math.floor((scores[i] - minScore) * invRange)));
-      hist[b]++;
-    }
-    let acc = 0;
-    let cutoffBin = 0;
-    for (let b = bins - 1; b >= 0; b--) {
-      acc += hist[b];
-      if (acc >= maxCount) {
-        cutoffBin = b;
-        break;
-      }
-    }
-
-    let write = 0;
-    for (let i = 0; i < n && write < maxCount; i++) {
-      const b = Math.min(bins - 1, Math.max(0, Math.floor((scores[i] - minScore) * invRange)));
-      if (b > cutoffBin) {
-        kept[write++] = i;
-      }
-    }
-    if (write < maxCount) {
-      // Fill remainder from cutoffBin evenly
-      const border: number[] = [];
-      for (let i = 0; i < n; i++) {
-        const b = Math.min(bins - 1, Math.max(0, Math.floor((scores[i] - minScore) * invRange)));
-        if (b === cutoffBin) border.push(i);
-      }
-      border.sort((a, b) => scores[b] - scores[a]);
-      for (let k = 0; k < border.length && write < maxCount; k++) {
-        kept[write++] = border[k];
-      }
-    }
-  }
+  const kept = selectTopIndicesLogSpace(scores, maxCount);
 
   const outCount = maxCount;
   const positions = new Float32Array(outCount * 3);
@@ -150,26 +164,26 @@ export function decimateSplats(
 
   for (let i = 0; i < outCount; i++) {
     const src = kept[i];
-    positions[i * 3 + 0] = arrays.positions[src * 3 + 0];
-    positions[i * 3 + 1] = arrays.positions[src * 3 + 1];
-    positions[i * 3 + 2] = arrays.positions[src * 3 + 2];
-    scales[i * 3 + 0] = arrays.scales[src * 3 + 0];
-    scales[i * 3 + 1] = arrays.scales[src * 3 + 1];
-    scales[i * 3 + 2] = arrays.scales[src * 3 + 2];
-    rotations[i * 4 + 0] = arrays.rotations[src * 4 + 0];
-    rotations[i * 4 + 1] = arrays.rotations[src * 4 + 1];
-    rotations[i * 4 + 2] = arrays.rotations[src * 4 + 2];
-    rotations[i * 4 + 3] = arrays.rotations[src * 4 + 3];
-    opacities[i] = arrays.opacities[src];
-    sh0[i * 3 + 0] = arrays.sh0[src * 3 + 0];
-    sh0[i * 3 + 1] = arrays.sh0[src * 3 + 1];
-    sh0[i * 3 + 2] = arrays.sh0[src * 3 + 2];
+    positions[i * 3 + 0] = safeFinite(arrays.positions[src * 3 + 0], 0);
+    positions[i * 3 + 1] = safeFinite(arrays.positions[src * 3 + 1], 0);
+    positions[i * 3 + 2] = safeFinite(arrays.positions[src * 3 + 2], 0);
+    scales[i * 3 + 0] = Math.max(1e-5, safeFinite(arrays.scales[src * 3 + 0], 0.01));
+    scales[i * 3 + 1] = Math.max(1e-5, safeFinite(arrays.scales[src * 3 + 1], 0.01));
+    scales[i * 3 + 2] = Math.max(1e-5, safeFinite(arrays.scales[src * 3 + 2], 0.01));
+    rotations[i * 4 + 0] = safeFinite(arrays.rotations[src * 4 + 0], 0);
+    rotations[i * 4 + 1] = safeFinite(arrays.rotations[src * 4 + 1], 0);
+    rotations[i * 4 + 2] = safeFinite(arrays.rotations[src * 4 + 2], 0);
+    rotations[i * 4 + 3] = safeFinite(arrays.rotations[src * 4 + 3], 1);
+    opacities[i] = Math.min(1, Math.max(0.001, safeFinite(arrays.opacities[src], 0.5)));
+    sh0[i * 3 + 0] = safeFinite(arrays.sh0[src * 3 + 0], 0);
+    sh0[i * 3 + 1] = safeFinite(arrays.sh0[src * 3 + 1], 0);
+    sh0[i * 3 + 2] = safeFinite(arrays.sh0[src * 3 + 2], 0);
     semanticIds[i] = arrays.semanticIds[src];
     if (shRest && arrays.shRest) {
       const dstOff = i * restFloats;
       const srcOff = src * restFloats;
       for (let r = 0; r < restFloats; r++) {
-        shRest[dstOff + r] = arrays.shRest[srcOff + r];
+        shRest[dstOff + r] = safeFinite(arrays.shRest[srcOff + r], 0);
       }
     }
   }
@@ -192,10 +206,25 @@ export function decimateSplats(
   };
 }
 
+function findAsciiMarkerByteIndex(bytes: Uint8Array, marker: string, maxScan: number): number {
+  const limit = Math.min(bytes.byteLength, maxScan) - marker.length;
+  for (let i = 0; i <= limit; i++) {
+    let match = true;
+    for (let j = 0; j < marker.length; j++) {
+      if (bytes[i + j] !== marker.charCodeAt(j)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return i;
+  }
+  return -1;
+}
+
 function applyWorldTransform(arrays: SplatArrays, meta?: MetaJson): void {
   const wt = meta?.worldTransform;
   if (!wt) return;
-  const scale = wt.scale ?? 1;
+  const scale = safeFinite(wt.scale ?? 1, 1);
   const euler = wt.rotationEulerDeg ?? [0, 0, 0];
   const trans = wt.translation ?? [0, 0, 0];
   const qRot = quatFromEulerDeg(euler[0], euler[1], euler[2]);
@@ -244,18 +273,16 @@ export function parsePlyBuffer(
   meta?: MetaJson,
 ): SceneData {
   const bytes = new Uint8Array(buffer);
-  // Find `end_header\n` or `end_header\r\n` within first 16 KB
-  const headerSlice = bytes.subarray(0, Math.min(bytes.byteLength, 16384));
-  const headerTextAll = new TextDecoder().decode(headerSlice);
-  const endMarker = headerTextAll.indexOf('end_header');
-  if (endMarker === -1) {
+  const endMarkerByte = findAsciiMarkerByteIndex(bytes, 'end_header', 32768);
+  if (endMarkerByte === -1) {
     throw new Error('Invalid PLY file: missing end_header');
   }
-  let dataStart = endMarker + 'end_header'.length;
-  if (bytes[dataStart] === 13) dataStart++; // \r
-  if (bytes[dataStart] === 10) dataStart++; // \n
+  let dataStart = endMarkerByte + 'end_header'.length;
+  if (dataStart < bytes.byteLength && bytes[dataStart] === 13) dataStart++; // \r
+  if (dataStart < bytes.byteLength && bytes[dataStart] === 10) dataStart++; // \n
 
-  const headerLines = headerTextAll.slice(0, endMarker).split(/\r?\n/);
+  const headerText = new TextDecoder().decode(bytes.subarray(0, endMarkerByte));
+  const headerLines = headerText.split(/\r?\n/);
   let isBinary = false;
   let vertexCount = 0;
   let inVertexElement = false;
@@ -291,16 +318,19 @@ export function parsePlyBuffer(
   if (vertexCount <= 0 || stride <= 0) {
     throw new Error('PLY file contains no vertices');
   }
+  if (dataStart + vertexCount * stride > buffer.byteLength) {
+    throw new Error(
+      `Truncated PLY file: expected ${dataStart + vertexCount * stride} bytes, got ${buffer.byteLength}`,
+    );
+  }
 
   const propMap = new Map<string, PlyProp>();
   for (const p of props) propMap.set(p.name, p);
 
-  const req = ['x', 'y', 'z'];
-  for (const r of req) {
+  for (const r of ['x', 'y', 'z']) {
     if (!propMap.has(r)) throw new Error(`PLY missing required property "${r}"`);
   }
 
-  // Detect SH degree from f_rest_* count
   let restCount = 0;
   while (propMap.has(`f_rest_${restCount}`)) restCount++;
   const shDegree: 0 | 1 | 2 | 3 =
@@ -311,14 +341,6 @@ export function parsePlyBuffer(
   const hasAuthoredSemantics = semanticProp !== undefined;
 
   const view = new DataView(buffer, dataStart);
-  const positions = new Float32Array(vertexCount * 3);
-  const scales = new Float32Array(vertexCount * 3);
-  const rotations = new Float32Array(vertexCount * 4);
-  const opacities = new Float32Array(vertexCount);
-  const sh0 = new Float32Array(vertexCount * 3);
-  const shRest = usedRest > 0 ? new Float32Array(vertexCount * usedRest) : undefined;
-  const semanticIds = new Uint32Array(vertexCount);
-
   const pX = propMap.get('x')!;
   const pY = propMap.get('y')!;
   const pZ = propMap.get('z')!;
@@ -341,44 +363,79 @@ export function parsePlyBuffer(
     restProps.push(propMap.get(`f_rest_${r}`)!);
   }
 
-  for (let i = 0; i < vertexCount; i++) {
-    const base = i * stride;
-    positions[i * 3 + 0] = readPlyValue(view, base + pX.offset, pX.type);
-    positions[i * 3 + 1] = readPlyValue(view, base + pY.offset, pY.type);
-    positions[i * 3 + 2] = readPlyValue(view, base + pZ.offset, pZ.type);
+  // Pre-select indices directly from DataView when > MAX_SPLATS to avoid 500MB+ SH3 OOM spikes
+  let selectedIndices: Uint32Array | null = null;
+  const notices: LoadNotice[] = [];
+  if (vertexCount > MAX_SPLATS) {
+    const scores = new Float32Array(vertexCount);
+    for (let i = 0; i < vertexCount; i++) {
+      const base = i * stride;
+      const opLogit = pOp ? safeFinite(readPlyValue(view, base + pOp.offset, pOp.type), -10) : 2.0;
+      const op = 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, opLogit))));
+      const ls0 = pS0 ? safeFinite(readPlyValue(view, base + pS0.offset, pS0.type), -8) : -3.5;
+      const ls1 = pS1 ? safeFinite(readPlyValue(view, base + pS1.offset, pS1.type), -8) : -3.5;
+      const ls2 = pS2 ? safeFinite(readPlyValue(view, base + pS2.offset, pS2.type), -8) : -3.5;
+      const s0 = Math.exp(Math.max(-12, Math.min(4, ls0)));
+      const s1 = Math.exp(Math.max(-12, Math.min(4, ls1)));
+      const s2 = Math.exp(Math.max(-12, Math.min(4, ls2)));
+      scores[i] = op * Math.cbrt(s0 * s1 * s2);
+    }
+    selectedIndices = selectTopIndicesLogSpace(scores, MAX_SPLATS);
+    notices.push({
+      level: 'warning',
+      message: `已自动抽稀：${(vertexCount / 10000).toFixed(1)} 万 → ${(MAX_SPLATS / 10000).toFixed(0)} 万高斯（保障 WebGPU 60 FPS 与默认 128 MB 缓冲兼容）`,
+    });
+  }
+
+  const outCount = selectedIndices ? selectedIndices.length : vertexCount;
+  const positions = new Float32Array(outCount * 3);
+  const scales = new Float32Array(outCount * 3);
+  const rotations = new Float32Array(outCount * 4);
+  const opacities = new Float32Array(outCount);
+  const sh0 = new Float32Array(outCount * 3);
+  const shRest = usedRest > 0 ? new Float32Array(outCount * usedRest) : undefined;
+  const semanticIds = new Uint32Array(outCount);
+
+  for (let i = 0; i < outCount; i++) {
+    const srcIdx = selectedIndices ? selectedIndices[i] : i;
+    const base = srcIdx * stride;
+    positions[i * 3 + 0] = safeFinite(readPlyValue(view, base + pX.offset, pX.type), 0);
+    positions[i * 3 + 1] = safeFinite(readPlyValue(view, base + pY.offset, pY.type), 0);
+    positions[i * 3 + 2] = safeFinite(readPlyValue(view, base + pZ.offset, pZ.type), 0);
 
     if (pDc0 && pDc1 && pDc2) {
-      sh0[i * 3 + 0] = readPlyValue(view, base + pDc0.offset, pDc0.type);
-      sh0[i * 3 + 1] = readPlyValue(view, base + pDc1.offset, pDc1.type);
-      sh0[i * 3 + 2] = readPlyValue(view, base + pDc2.offset, pDc2.type);
+      sh0[i * 3 + 0] = safeFinite(readPlyValue(view, base + pDc0.offset, pDc0.type), 0);
+      sh0[i * 3 + 1] = safeFinite(readPlyValue(view, base + pDc1.offset, pDc1.type), 0);
+      sh0[i * 3 + 2] = safeFinite(readPlyValue(view, base + pDc2.offset, pDc2.type), 0);
     } else if (pRed && pGreen && pBlue) {
-      sh0[i * 3 + 0] = (readPlyValue(view, base + pRed.offset, pRed.type) / 255 - 0.5) / SH_C0;
-      sh0[i * 3 + 1] = (readPlyValue(view, base + pGreen.offset, pGreen.type) / 255 - 0.5) / SH_C0;
-      sh0[i * 3 + 2] = (readPlyValue(view, base + pBlue.offset, pBlue.type) / 255 - 0.5) / SH_C0;
+      const div = pRed.type === 'float' || pRed.type === 'float32' || pRed.type === 'double' || pRed.type === 'float64' ? 1 : 255;
+      sh0[i * 3 + 0] = (safeFinite(readPlyValue(view, base + pRed.offset, pRed.type), 0.5 * div) / div - 0.5) / SH_C0;
+      sh0[i * 3 + 1] = (safeFinite(readPlyValue(view, base + pGreen.offset, pGreen.type), 0.5 * div) / div - 0.5) / SH_C0;
+      sh0[i * 3 + 2] = (safeFinite(readPlyValue(view, base + pBlue.offset, pBlue.type), 0.5 * div) / div - 0.5) / SH_C0;
     }
 
     if (shRest) {
       const dst = i * usedRest;
       for (let r = 0; r < usedRest; r++) {
-        shRest[dst + r] = readPlyValue(view, base + restProps[r].offset, restProps[r].type);
+        shRest[dst + r] = safeFinite(readPlyValue(view, base + restProps[r].offset, restProps[r].type), 0);
       }
     }
 
-    const opLogit = pOp ? readPlyValue(view, base + pOp.offset, pOp.type) : 2.0;
+    const opLogit = pOp ? safeFinite(readPlyValue(view, base + pOp.offset, pOp.type), 0) : 2.0;
     opacities[i] = 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, opLogit))));
 
-    const ls0 = pS0 ? readPlyValue(view, base + pS0.offset, pS0.type) : -3.5;
-    const ls1 = pS1 ? readPlyValue(view, base + pS1.offset, pS1.type) : -3.5;
-    const ls2 = pS2 ? readPlyValue(view, base + pS2.offset, pS2.type) : -3.5;
+    const ls0 = pS0 ? safeFinite(readPlyValue(view, base + pS0.offset, pS0.type), -3.5) : -3.5;
+    const ls1 = pS1 ? safeFinite(readPlyValue(view, base + pS1.offset, pS1.type), -3.5) : -3.5;
+    const ls2 = pS2 ? safeFinite(readPlyValue(view, base + pS2.offset, pS2.type), -3.5) : -3.5;
     scales[i * 3 + 0] = Math.exp(Math.max(-12, Math.min(4, ls0)));
     scales[i * 3 + 1] = Math.exp(Math.max(-12, Math.min(4, ls1)));
     scales[i * 3 + 2] = Math.exp(Math.max(-12, Math.min(4, ls2)));
 
     // INRIA PLY stores quaternion as (rot_0=w, rot_1=x, rot_2=y, rot_3=z)
-    const rw = pR0 ? readPlyValue(view, base + pR0.offset, pR0.type) : 1;
-    const rx = pR1 ? readPlyValue(view, base + pR1.offset, pR1.type) : 0;
-    const ry = pR2 ? readPlyValue(view, base + pR2.offset, pR2.type) : 0;
-    const rz = pR3 ? readPlyValue(view, base + pR3.offset, pR3.type) : 0;
+    const rw = pR0 ? safeFinite(readPlyValue(view, base + pR0.offset, pR0.type), 1) : 1;
+    const rx = pR1 ? safeFinite(readPlyValue(view, base + pR1.offset, pR1.type), 0) : 0;
+    const ry = pR2 ? safeFinite(readPlyValue(view, base + pR2.offset, pR2.type), 0) : 0;
+    const rz = pR3 ? safeFinite(readPlyValue(view, base + pR3.offset, pR3.type), 0) : 0;
     const q = quatNormalize([rx, ry, rz, rw]);
     rotations[i * 4 + 0] = q[0];
     rotations[i * 4 + 1] = q[1];
@@ -386,13 +443,13 @@ export function parsePlyBuffer(
     rotations[i * 4 + 3] = q[3];
 
     if (semanticProp) {
-      const rawSem = Math.floor(readPlyValue(view, base + semanticProp.offset, semanticProp.type));
+      const rawSem = Math.floor(safeFinite(readPlyValue(view, base + semanticProp.offset, semanticProp.type), 0));
       semanticIds[i] = Math.max(0, Math.min(63, rawSem));
     }
   }
 
-  let arrays: SplatArrays = {
-    count: vertexCount,
+  const arrays: SplatArrays = {
+    count: outCount,
     shDegree,
     positions,
     scales,
@@ -403,16 +460,6 @@ export function parsePlyBuffer(
     semanticIds,
     hasAuthoredSemantics,
   };
-
-  const notices: LoadNotice[] = [];
-  const dec = decimateSplats(arrays, MAX_SPLATS);
-  arrays = dec.arrays;
-  if (dec.decimated) {
-    notices.push({
-      level: 'warning',
-      message: `已自动抽稀：${(dec.originalCount / 10000).toFixed(1)} 万 → ${(MAX_SPLATS / 10000).toFixed(0)} 万高斯（保障 WebGPU 60 FPS 与默认 128 MB 缓冲兼容）`,
-    });
-  }
 
   applyWorldTransform(arrays, meta);
   const scene = onboardRawSplats(arrays, fileName, meta);
@@ -425,27 +472,49 @@ export function parseSplatBuffer(
   fileName: string,
   meta?: MetaJson,
 ): SceneData {
-  const count = Math.floor(buffer.byteLength / 32);
-  if (count <= 0) {
+  const totalCount = Math.floor(buffer.byteLength / 32);
+  if (totalCount <= 0) {
     throw new Error('Invalid .splat file: too small');
   }
   const view = new DataView(buffer);
-  const positions = new Float32Array(count * 3);
-  const scales = new Float32Array(count * 3);
-  const rotations = new Float32Array(count * 4);
-  const opacities = new Float32Array(count);
-  const sh0 = new Float32Array(count * 3);
-  const semanticIds = new Uint32Array(count);
 
-  for (let i = 0; i < count; i++) {
-    const o = i * 32;
-    positions[i * 3 + 0] = view.getFloat32(o + 0, true);
-    positions[i * 3 + 1] = view.getFloat32(o + 4, true);
-    positions[i * 3 + 2] = view.getFloat32(o + 8, true);
+  let selectedIndices: Uint32Array | null = null;
+  const notices: LoadNotice[] = [];
+  if (totalCount > MAX_SPLATS) {
+    const scores = new Float32Array(totalCount);
+    for (let i = 0; i < totalCount; i++) {
+      const o = i * 32;
+      const sx = Math.max(1e-5, safeFinite(view.getFloat32(o + 12, true), 0.01));
+      const sy = Math.max(1e-5, safeFinite(view.getFloat32(o + 16, true), 0.01));
+      const sz = Math.max(1e-5, safeFinite(view.getFloat32(o + 20, true), 0.01));
+      const a = Math.max(0.001, view.getUint8(o + 27) / 255);
+      scores[i] = a * Math.cbrt(sx * sy * sz);
+    }
+    selectedIndices = selectTopIndicesLogSpace(scores, MAX_SPLATS);
+    notices.push({
+      level: 'warning',
+      message: `已自动抽稀：${(totalCount / 10000).toFixed(1)} 万 → ${(MAX_SPLATS / 10000).toFixed(0)} 万高斯（保障 WebGPU 60 FPS 与默认 128 MB 缓冲兼容）`,
+    });
+  }
 
-    scales[i * 3 + 0] = Math.max(1e-5, view.getFloat32(o + 12, true));
-    scales[i * 3 + 1] = Math.max(1e-5, view.getFloat32(o + 16, true));
-    scales[i * 3 + 2] = Math.max(1e-5, view.getFloat32(o + 20, true));
+  const outCount = selectedIndices ? selectedIndices.length : totalCount;
+  const positions = new Float32Array(outCount * 3);
+  const scales = new Float32Array(outCount * 3);
+  const rotations = new Float32Array(outCount * 4);
+  const opacities = new Float32Array(outCount);
+  const sh0 = new Float32Array(outCount * 3);
+  const semanticIds = new Uint32Array(outCount);
+
+  for (let i = 0; i < outCount; i++) {
+    const srcIdx = selectedIndices ? selectedIndices[i] : i;
+    const o = srcIdx * 32;
+    positions[i * 3 + 0] = safeFinite(view.getFloat32(o + 0, true), 0);
+    positions[i * 3 + 1] = safeFinite(view.getFloat32(o + 4, true), 0);
+    positions[i * 3 + 2] = safeFinite(view.getFloat32(o + 8, true), 0);
+
+    scales[i * 3 + 0] = Math.max(1e-5, safeFinite(view.getFloat32(o + 12, true), 0.01));
+    scales[i * 3 + 1] = Math.max(1e-5, safeFinite(view.getFloat32(o + 16, true), 0.01));
+    scales[i * 3 + 2] = Math.max(1e-5, safeFinite(view.getFloat32(o + 20, true), 0.01));
 
     const r = view.getUint8(o + 24) / 255;
     const g = view.getUint8(o + 25) / 255;
@@ -467,8 +536,8 @@ export function parseSplatBuffer(
     rotations[i * 4 + 3] = q[3];
   }
 
-  let arrays: SplatArrays = {
-    count,
+  const arrays: SplatArrays = {
+    count: outCount,
     shDegree: 0,
     positions,
     scales,
@@ -478,16 +547,6 @@ export function parseSplatBuffer(
     semanticIds,
     hasAuthoredSemantics: false,
   };
-
-  const notices: LoadNotice[] = [];
-  const dec = decimateSplats(arrays, MAX_SPLATS);
-  arrays = dec.arrays;
-  if (dec.decimated) {
-    notices.push({
-      level: 'warning',
-      message: `已自动抽稀：${(dec.originalCount / 10000).toFixed(1)} 万 → ${(MAX_SPLATS / 10000).toFixed(0)} 万高斯（保障 WebGPU 60 FPS 与默认 128 MB 缓冲兼容）`,
-    });
-  }
 
   applyWorldTransform(arrays, meta);
   const scene = onboardRawSplats(arrays, fileName, meta);

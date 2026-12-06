@@ -61,6 +61,7 @@ export class AppController {
   private depthVisMax = 3.2;
 
   private rafId = 0;
+  private abortController = new AbortController();
   private lastTickMs = performance.now();
   private dragging = false;
   private dragButton = 0;
@@ -246,10 +247,10 @@ export class AppController {
     this.emitState();
   }
 
-  setDepthVisMax(val: number): void {
+  setDepthVisMax(val: number, silent = false): void {
     this.depthVisMax = val;
     this.renderer.setDepthVisMax(val);
-    this.emitState();
+    if (!silent) this.emitState();
   }
 
   spawnVirtualAtDefault(): void {
@@ -307,13 +308,13 @@ export class AppController {
     this.emitState();
   }
 
-  setSemanticOffsetY(id: number, y: number): void {
+  setSemanticOffsetY(id: number, y: number, silent = false): void {
     const st = this.semanticStates[id];
     if (!st) return;
     st.offset = [st.offset[0], y, st.offset[2]];
     this.renderer.updateSemanticStates(this.semanticStates);
     this.physics.syncSemanticStates(this.semanticStates);
-    this.emitState();
+    if (!silent) this.emitState();
   }
 
   resetAllSemantics(): void {
@@ -330,13 +331,13 @@ export class AppController {
     this.emitState();
   }
 
-  updateSlice(patch: Partial<SliceParams>, autoSweep?: boolean): void {
+  updateSlice(patch: Partial<SliceParams>, autoSweep?: boolean, silent = false): void {
     Object.assign(this.slice, patch);
     if (autoSweep !== undefined) {
       this.autoSweepSlice = autoSweep;
     }
     this.renderer.updateSliceParams(this.slice);
-    this.emitState();
+    if (!silent) this.emitState();
   }
 
   async loadFiles(files: FileList | File[]): Promise<void> {
@@ -450,9 +451,10 @@ export class AppController {
   }
 
   private bindEvents(): void {
-    window.addEventListener('resize', this.handleResize);
+    const sig = { signal: this.abortController.signal };
+    window.addEventListener('resize', this.handleResize, sig);
 
-    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault(), sig);
     this.canvas.addEventListener('pointerdown', (e) => {
       this.dragging = true;
       this.dragButton = e.button;
@@ -460,7 +462,7 @@ export class AppController {
       this.lastPtrX = e.clientX;
       this.lastPtrY = e.clientY;
       this.canvas.setPointerCapture(e.pointerId);
-    });
+    }, sig);
     this.canvas.addEventListener('pointermove', (e) => {
       if (!this.dragging) return;
       const dx = e.clientX - this.lastPtrX;
@@ -473,7 +475,7 @@ export class AppController {
       } else {
         this.camera.orbit(dx, dy);
       }
-    });
+    }, sig);
     this.canvas.addEventListener('pointerup', (e) => {
       if (!this.dragging) return;
       this.dragging = false;
@@ -483,14 +485,14 @@ export class AppController {
       if (this.dragMoved < 5 && e.button === 0) {
         void this.handleCanvasClick(e.clientX, e.clientY);
       }
-    });
+    }, sig);
     this.canvas.addEventListener(
       'wheel',
       (e) => {
         e.preventDefault();
         this.camera.zoom(e.deltaY);
       },
-      { passive: false },
+      { passive: false, signal: this.abortController.signal },
     );
 
     window.addEventListener('keydown', (e) => {
@@ -505,10 +507,10 @@ export class AppController {
         e.preventDefault();
         this.spawnVirtualAtDefault();
       }
-    });
+    }, sig);
     window.addEventListener('keyup', (e) => {
       this.camera.setKey(e.code, false);
-    });
+    }, sig);
 
     // Global drag-and-drop for .ply / .splat / .meta.json
     const dropOverlay = document.getElementById('drop-overlay');
@@ -517,12 +519,12 @@ export class AppController {
       e.preventDefault();
       dragDepth++;
       dropOverlay?.classList.remove('hidden');
-    });
-    window.addEventListener('dragover', (e) => e.preventDefault());
+    }, sig);
+    window.addEventListener('dragover', (e) => e.preventDefault(), sig);
     window.addEventListener('dragleave', () => {
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) dropOverlay?.classList.add('hidden');
-    });
+    }, sig);
     window.addEventListener('drop', (e) => {
       e.preventDefault();
       dragDepth = 0;
@@ -530,12 +532,12 @@ export class AppController {
       if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
         void this.loadFiles(e.dataTransfer.files);
       }
-    });
+    }, sig);
   }
 
   destroy(): void {
     cancelAnimationFrame(this.rafId);
-    window.removeEventListener('resize', this.handleResize);
+    this.abortController.abort();
     this.renderer.destroy();
   }
 }

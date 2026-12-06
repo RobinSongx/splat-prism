@@ -7,6 +7,7 @@ import {
   vec3Sub,
 } from '../math/vec';
 import {
+  MAX_SEMANTIC_CLASSES,
   SEMANTIC_PALETTE,
   type MetaJson,
   type ProxyBox,
@@ -17,6 +18,13 @@ import {
   type SemanticClassDef,
   type SplatArrays,
 } from './types';
+
+function clampSemanticId(raw: number): number | null {
+  if (!Number.isFinite(raw)) return null;
+  const id = Math.floor(raw);
+  if (id < 0 || id >= MAX_SEMANTIC_CLASSES) return null;
+  return id;
+}
 
 function hexToRgb(hex: string): Vec3 {
   const clean = hex.replace('#', '');
@@ -227,10 +235,12 @@ export function onboardRawSplats(
 
   if (meta?.proxyColliders) {
     for (const pl of meta.proxyColliders.planes ?? []) {
-      ensureGroup(pl.semanticId).planes.push(pl);
+      const id = clampSemanticId(pl.semanticId);
+      if (id !== null) ensureGroup(id).planes.push({ ...pl, semanticId: id });
     }
     for (const bx of meta.proxyColliders.boxes ?? []) {
-      ensureGroup(bx.semanticId).boxes.push(bx);
+      const id = clampSemanticId(bx.semanticId);
+      if (id !== null) ensureGroup(id).boxes.push({ ...bx, semanticId: id });
     }
   } else {
     const defaultPlane: ProxyPlane = {
@@ -344,18 +354,22 @@ export function onboardRawSplats(
     }
   }
 
-  // Count splats per semantic class
+  // Count splats per semantic class (strictly within 0..MAX_SEMANTIC_CLASSES-1)
   const counts = new Map<number, number>();
   for (let i = 0; i < arrays.count; i++) {
-    const id = arrays.semanticIds[i];
+    const id = Math.min(MAX_SEMANTIC_CLASSES - 1, arrays.semanticIds[i]);
+    arrays.semanticIds[i] = id;
     counts.set(id, (counts.get(id) ?? 0) + 1);
   }
   const metaSemMap = new Map<number, { name: string; color?: string }>();
   for (const s of meta?.semantics ?? []) {
-    metaSemMap.set(s.id, s);
+    const id = clampSemanticId(s.id);
+    if (id !== null) metaSemMap.set(id, s);
   }
 
-  const allIds = Array.from(new Set([...counts.keys(), ...proxyByClass.keys()])).sort((a, b) => a - b);
+  const allIds = Array.from(new Set([...counts.keys(), ...proxyByClass.keys()]))
+    .filter((id) => id >= 0 && id < MAX_SEMANTIC_CLASSES)
+    .sort((a, b) => a - b);
   const semantics: SemanticClassDef[] = allIds.map((id) => {
     const metaDef = metaSemMap.get(id);
     const defaultName = id === 0 ? '背景与支撑平面' : `前景聚簇 #${id}`;
