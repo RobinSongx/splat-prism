@@ -1,0 +1,21 @@
+{
+  "name": "splat-prism",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "析光 · SplatPrism — Pure Native WebGPU + WGSL Mixed-Reality 3DGS Fusion Sandbox & Algorithm Visualization Workbench",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@webgpu/types": "^0.1.64",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.9"
+  }
+}
