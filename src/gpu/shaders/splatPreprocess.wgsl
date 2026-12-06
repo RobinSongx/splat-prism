@@ -1,5 +1,6 @@
 // Pass 3A: 3DGS Compute Preprocess (Semantic filter/offset, Spatial Slicing, Frustum Cull,
 // 3D->2D EWA Covariance, SH Eval, 16-bit Depth Key Quantization, Indirect Draw Count)
+// Uses 7 total storage buffers (strictly <= WebGPU default maxStorageBuffersPerShaderStage = 8).
 
 struct CameraUniform {
   view: mat4x4<f32>,
@@ -10,13 +11,20 @@ struct CameraUniform {
   viewportFar: vec4<f32>,
   focalCounts: vec4<f32>,
   flagsTime: vec4<f32>,
-};
+}
+
+struct SplatRaw {
+  posSem: vec4<f32>,   // xyz = pos, w = bitcast<f32>(semanticId)
+  scaleOp: vec4<f32>,  // xyz = linear scale, w = opacity
+  rot: vec4<f32>,      // xyzw = unit quaternion
+  sh0: vec4<f32>,      // xyz = f_dc_0..2, w = 0
+}
 
 struct SemanticClassGpu {
-  meta: vec4<u32>,
+  info: vec4<u32>,
   tint: vec4<f32>,
   offset: vec4<f32>,
-};
+}
 
 struct SliceUniform {
   planeOriginMode: vec4<f32>,
@@ -25,30 +33,27 @@ struct SliceUniform {
   boxMax: vec4<f32>,
   edgeColor: vec4<f32>,
   extra: vec4<u32>,
-};
+}
 
 struct ProjectedSplat {
   centerDepth: vec4<f32>,  // xy = ndcCenter, z = viewZ, w = ndcZ
-  conicRadius: vec4<f32>,  // xyz = conic (a, b, c), w = radiusPx
+  axesPx: vec4<f32>,       // xy = major axis (px), zw = minor axis (px)
   color: vec4<f32>,        // rgb = linear color, a = opacity
-  meta: vec4<f32>,         // x = bitcast<f32>(semanticId), y = sliceEdge, z = highlightGlow, w = 0
-};
+  info: vec4<f32>,         // x = bitcast<f32>(semanticId), y = sliceEdge, z = highlightGlow, w = 0
+}
 
 struct DrawIndirectArgs {
   vertexCount: u32,
   instanceCount: atomic<u32>,
   firstVertex: u32,
   firstInstance: u32,
-};
+}
 
 @group(0) @binding(0) var<uniform> cam: CameraUniform;
-@group(0) @binding(1) var<storage, read> splatPosSem: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> splatScaleOp: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read> splatRot: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read> splatSh0: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read> splatShRest: array<f32>;
-@group(0) @binding(6) var<storage, read> semStates: array<SemanticClassGpu>;
-@group(0) @binding(7) var<uniform> slice: SliceUniform;
+@group(0) @binding(1) var<storage, read> splatsRaw: array<SplatRaw>;
+@group(0) @binding(2) var<storage, read> splatShRest: array<f32>;
+@group(0) @binding(3) var<storage, read> semStates: array<SemanticClassGpu>;
+@group(0) @binding(4) var<uniform> slice: SliceUniform;
 
 @group(1) @binding(0) var<storage, read_write> projected: array<ProjectedSplat>;
 @group(1) @binding(1) var<storage, read_write> sortKeys: array<u32>;
@@ -104,7 +109,6 @@ fn evalShColor(idx: u32, sh0: vec3<f32>, dir: vec3<f32>, shDegree: u32) -> vec3<
   let y = dir.y;
   let z = dir.z;
 
-  // Degree 1 (3 coeffs per channel, INRIA planar f_rest layout: R[0..k-1], G[0..k-1], B[0..k-1])
   let sh1_0 = vec3<f32>(splatShRest[base + 0u], splatShRest[base + perChan + 0u], splatShRest[base + 2u * perChan + 0u]);
   let sh1_1 = vec3<f32>(splatShRest[base + 1u], splatShRest[base + perChan + 1u], splatShRest[base + 2u * perChan + 1u]);
   let sh1_2 = vec3<f32>(splatShRest[base + 2u], splatShRest[base + perChan + 2u], splatShRest[base + 2u * perChan + 2u]);
@@ -162,10 +166,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let posSem = splatPosSem[idx];
-  let semId = min(bitcast<u32>(posSem.w), 63u);
+  let raw = splatsRaw[idx];
+  let semId = min(bitcast<u32>(raw.posSem.w), 63u);
   let sem = semStates[semId];
-  let flags = sem.meta.x;
+  let flags = sem.info.x;
 
   let isVisible = (flags & 1u) != 0u;
   if (!isVisible) {
@@ -176,13 +180,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let worldPos = posSem.xyz + sem.offset.xyz;
+  let worldPos = raw.posSem.xyz + sem.offset.xyz;
 
   // Spatial slicing (real 3DGS layer only; respects per-class cutExempt flag & targetSemanticMask)
   var sliceEdge: f32 = 0.0;
   let sliceMode = u32(slice.planeOriginMode.w + 0.5);
   let cutExempt = (flags & 8u) != 0u;
-  let maskBit = select(1u, (slice.extra.x >> semId) & 1u, semId < 32u);
+  let maskBit = select(1u, (slice.extra.x >> (semId & 31u)) & 1u, semId < 32u);
   if (sliceMode > 0u && !cutExempt && maskBit != 0u) {
     let edgeW = max(0.002, slice.planeNormalEdge.w);
     if (sliceMode == 1u) {
@@ -202,7 +206,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // Transform to RH camera view space (visible in front => pView.z < 0, viewZ = -pView.z > 0)
   let pView = (cam.view * vec4<f32>(worldPos, 1.0)).xyz;
   let viewZ = -pView.z;
   let near = cam.cameraPosNear.w;
@@ -220,14 +223,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let scaleOp = splatScaleOp[idx];
+  let scaleOp = raw.scaleOp;
   let opacity = scaleOp.w;
   if (opacity < 0.01) {
     return;
   }
 
-  // Compute 3D->2D EWA projected covariance in pixel^2
-  let rotM = quatToMat3(splatRot[idx]);
+  let rotM = quatToMat3(raw.rot);
   let M = mat3x3<f32>(
     rotM[0] * scaleOp.x,
     rotM[1] * scaleOp.y,
@@ -239,8 +241,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vpW = cam.viewportFar.x;
   let vpH = cam.viewportFar.y;
 
-  let tanFovX = 0.5 * vpW / fx;
-  let tanFovY = 0.5 * vpH / fy;
+  let tanFovX = 0.5 * vpW / max(abs(fx), 1e-4);
+  let tanFovY = 0.5 * vpH / max(abs(fy), 1e-4);
   let limX = 1.3 * tanFovX;
   let limY = 1.3 * tanFovY;
   let tx = clamp(pView.x / viewZ, -limX, limX) * viewZ;
@@ -248,7 +250,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let invZ = 1.0 / viewZ;
   let invZ2 = invZ * invZ;
-  // Perspective Jacobian rows for screen pixels (u = fx * x / (-z), v = fy * y / (-z))
   let jRow0 = vec3<f32>(fx * invZ, 0.0, fx * tx * invZ2);
   let jRow1 = vec3<f32>(0.0, fy * invZ, fy * ty * invZ2);
 
@@ -257,7 +258,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let tRow0 = Wt * jRow0;
   let tRow1 = Wt * jRow1;
 
-  // V = T * M (2x3) -> rows are M^T * tRow
   let Mt = transpose(M);
   let vRow0 = Mt * tRow0;
   let vRow1 = Mt * tRow1;
@@ -270,20 +270,35 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (det <= 1e-6) {
     return;
   }
-  let invDet = 1.0 / det;
-  let conic = vec3<f32>(covYY * invDet, -covXY * invDet, covXX * invDet);
 
   let mid = 0.5 * (covXX + covYY);
   let diff = 0.5 * (covXX - covYY);
-  let lambdaMax = mid + sqrt(max(0.1, diff * diff + covXY * covXY));
-  let radiusPx = min(ceil(3.0 * sqrt(lambdaMax)), max(vpW, vpH) * 0.55);
-  if (radiusPx < 0.5) {
+  let rad = sqrt(max(0.01, diff * diff + covXY * covXY));
+  let lambda1 = max(0.1, mid + rad);
+  let lambda2 = max(0.1, mid - rad);
+
+  // Exact principal eigenvector of 2D covariance for tight oriented ellipse quad (~4x less overdraw)
+  var eigRaw: vec2<f32>;
+  if (covXX >= covYY) {
+    eigRaw = vec2<f32>(lambda1 - covYY, covXY);
+  } else {
+    eigRaw = vec2<f32>(covXY, lambda1 - covXX);
+  }
+  let e1 = select(vec2<f32>(1.0, 0.0), normalize(eigRaw), dot(eigRaw, eigRaw) > 1e-8);
+  let e2 = vec2<f32>(-e1.y, e1.x);
+
+  let maxDim = max(vpW, vpH) * 0.32;
+  let sigmaScale = 2.65;
+  let r1 = min(sigmaScale * sqrt(lambda1), maxDim);
+  let r2 = min(sigmaScale * sqrt(lambda2), maxDim);
+  if (r1 < 0.5) {
     return;
   }
+  let axis1 = e1 * r1;
+  let axis2 = e2 * r2;
 
-  // Evaluate view-dependent SH color + optional semantic tint/highlight
   let viewDir = normalize(worldPos - cam.cameraPosNear.xyz);
-  var rgb = evalShColor(idx, splatSh0[idx].xyz, viewDir, u32(cam.viewportFar.w + 0.5));
+  var rgb = evalShColor(idx, raw.sh0.xyz, viewDir, u32(cam.viewportFar.w + 0.5));
   if (sem.tint.w > 0.001) {
     rgb = mix(rgb, sem.tint.xyz, sem.tint.w);
   }
@@ -295,7 +310,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let outSlot = atomicAdd(&drawArgs.instanceCount, 1u);
   projected[outSlot] = ProjectedSplat(
     vec4<f32>(ndc.x, ndc.y, viewZ, ndc.z),
-    vec4<f32>(conic.x, conic.y, conic.z, radiusPx),
+    vec4<f32>(axis1.x, axis1.y, axis2.x, axis2.y),
     vec4<f32>(rgb, opacity),
     vec4<f32>(bitcast<f32>(semId), sliceEdge, highlighted, 0.0)
   );

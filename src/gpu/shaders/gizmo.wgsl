@@ -10,7 +10,7 @@ struct CameraUniform {
   viewportFar: vec4<f32>,
   focalCounts: vec4<f32>,
   flagsTime: vec4<f32>,
-};
+}
 
 struct LightingUniform {
   lightViewProj: mat4x4<f32>,
@@ -20,7 +20,7 @@ struct LightingUniform {
   ambientShadowBias: vec4<f32>,
   probePosRadius: vec4<f32>,
   shadowParams: vec4<f32>,
-};
+}
 
 @group(0) @binding(0) var<uniform> cam: CameraUniform;
 @group(0) @binding(1) var<uniform> light: LightingUniform;
@@ -28,7 +28,7 @@ struct LightingUniform {
 struct LineVsOut {
   @builtin(position) position: vec4<f32>,
   @location(0) color: vec4<f32>,
-};
+}
 
 @vertex
 fn vsLine(
@@ -56,7 +56,7 @@ struct ProbeVsOut {
   @builtin(position) position: vec4<f32>,
   @location(0) normal: vec3<f32>,
   @location(1) worldPos: vec3<f32>,
-};
+}
 
 @vertex
 fn vsProbeSphere(
@@ -90,9 +90,9 @@ fn evalShIrradiance(n: vec3<f32>) -> vec3<f32> {
 fn fsProbeSphere(in: ProbeVsOut) -> @location(0) vec4<f32> {
   let N = normalize(in.normal);
   let V = normalize(cam.cameraPosNear.xyz - in.worldPos);
-  let irr = evalShIrradiance(N) * 1.25;
-  let rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-  let col = irr + vec3<f32>(0.25, 0.88, 1.0) * rim * 0.45;
+  let irr = evalShIrradiance(N) * 1.9;
+  let rim = pow(1.0 - max(dot(N, V), 0.0), 2.8);
+  let col = irr + vec3<f32>(0.22, 0.92, 1.0) * rim * 0.65;
   let mapped = col / (col + vec3<f32>(1.0));
   return vec4<f32>(pow(mapped, vec3<f32>(1.0 / 2.2)), 1.0);
 }

@@ -121,11 +121,8 @@ export class SplatPrismRenderer {
   private objectUniformBuf: GPUBuffer;
   private proxyUniformBuf: GPUBuffer;
 
-  // Per-scene GPU buffers
-  private splatPosSemBuf: GPUBuffer | null = null;
-  private splatScaleOpBuf: GPUBuffer | null = null;
-  private splatRotBuf: GPUBuffer | null = null;
-  private splatSh0Buf: GPUBuffer | null = null;
+  // Per-scene GPU buffers (packed SplatRaw keeps total storage bindings <= 7 <= WebGPU default 8)
+  private splatRawBuf: GPUBuffer | null = null;
   private splatShRestBuf: GPUBuffer | null = null;
   private projectedBuf: GPUBuffer | null = null;
   private sortKeysBuf: GPUBuffer | null = null;
@@ -133,6 +130,7 @@ export class SplatPrismRenderer {
   private drawArgsBuf: GPUBuffer;
   private visibleReadbackBuf: GPUBuffer;
   private visibleReadbackInFlight = false;
+  private hasVisibleReadback = false;
   private lastVisibleCount = 0;
 
   // Virtual object & proxy GPU meshes
@@ -177,6 +175,8 @@ export class SplatPrismRenderer {
   private splatProbePipeline: GPURenderPipeline;
   private splatRasterBg: GPUBindGroup | null = null;
 
+  private depthOnlyBgl0: GPUBindGroupLayout;
+  private depthOnlyBg0: GPUBindGroup;
   private pbrBgl0: GPUBindGroupLayout;
   private pbrBgl1: GPUBindGroupLayout;
   private pbrBg0: GPUBindGroup;
@@ -386,10 +386,7 @@ export class SplatPrismRenderer {
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       ],
     });
     this.preprocessBgl1 = this.device.createBindGroupLayout({
@@ -498,6 +495,13 @@ export class SplatPrismRenderer {
     // Pipeline 3: Pass 1A/1B Shadow Maps & Pass 2 Virtual PBR / Proxy Depth
     // -----------------------------------------------------------------------
     const pbrMod = this.device.createShaderModule({ label: 'virtualPbr', code: virtualPbrWgsl });
+    this.depthOnlyBgl0 = this.device.createBindGroupLayout({
+      label: 'depthOnlyBgl0',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+      ],
+    });
     this.pbrBgl0 = this.device.createBindGroupLayout({
       label: 'pbrBgl0',
       entries: [
@@ -520,8 +524,18 @@ export class SplatPrismRenderer {
         },
       ],
     });
+    const depthOnlyLayout = this.device.createPipelineLayout({
+      bindGroupLayouts: [this.depthOnlyBgl0, this.pbrBgl1],
+    });
     const pbrLayout = this.device.createPipelineLayout({
       bindGroupLayouts: [this.pbrBgl0, this.pbrBgl1],
+    });
+    this.depthOnlyBg0 = this.device.createBindGroup({
+      layout: this.depthOnlyBgl0,
+      entries: [
+        { binding: 0, resource: { buffer: this.camUniformBuf } },
+        { binding: 1, resource: { buffer: this.lightUniformBuf } },
+      ],
     });
     this.pbrBg0 = this.device.createBindGroup({
       layout: this.pbrBgl0,
@@ -559,7 +573,7 @@ export class SplatPrismRenderer {
 
     this.virtualShadowPipeline = this.device.createRenderPipeline({
       label: 'virtualShadowPipeline',
-      layout: pbrLayout,
+      layout: depthOnlyLayout,
       vertex: { module: pbrMod, entryPoint: 'vsShadowVirtual', buffers: [pbrVertexLayout] },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: {
@@ -572,7 +586,7 @@ export class SplatPrismRenderer {
     });
     this.realProxyShadowPipeline = this.device.createRenderPipeline({
       label: 'realProxyShadowPipeline',
-      layout: pbrLayout,
+      layout: depthOnlyLayout,
       vertex: { module: pbrMod, entryPoint: 'vsProxyShadow', buffers: [proxyPosLayout] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: {
@@ -585,7 +599,7 @@ export class SplatPrismRenderer {
     });
     this.proxyDepthPrePassPipeline = this.device.createRenderPipeline({
       label: 'proxyDepthPrePass',
-      layout: pbrLayout,
+      layout: depthOnlyLayout,
       vertex: { module: pbrMod, entryPoint: 'vsProxyDepth', buffers: [proxyPosLayout] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
@@ -777,10 +791,7 @@ export class SplatPrismRenderer {
     this.sliceParams = createDefaultSliceParams();
 
     // Release previous per-scene buffers
-    this.splatPosSemBuf?.destroy();
-    this.splatScaleOpBuf?.destroy();
-    this.splatRotBuf?.destroy();
-    this.splatSh0Buf?.destroy();
+    this.splatRawBuf?.destroy();
     this.splatShRestBuf?.destroy();
     this.projectedBuf?.destroy();
     this.sortKeysBuf?.destroy();
@@ -791,26 +802,30 @@ export class SplatPrismRenderer {
     }
     this.proxyMeshes = [];
 
-    // Pack SoA splat arrays into 16-byte aligned GPU storage buffers
-    const posSem = new Float32Array(n * 4);
-    const posSemU32 = new Uint32Array(posSem.buffer);
-    const scaleOp = new Float32Array(n * 4);
-    const sh0Pad = new Float32Array(n * 4);
+    // Interleave each splat into 64 bytes (4 x vec4<f32>) for cache locality & <= 7 storage bindings
+    const rawF32 = new Float32Array(n * 16);
+    const rawU32 = new Uint32Array(rawF32.buffer);
     for (let i = 0; i < n; i++) {
-      posSem[i * 4 + 0] = scene.splats.positions[i * 3 + 0];
-      posSem[i * 4 + 1] = scene.splats.positions[i * 3 + 1];
-      posSem[i * 4 + 2] = scene.splats.positions[i * 3 + 2];
-      posSemU32[i * 4 + 3] = scene.splats.semanticIds[i] >>> 0;
+      const o = i * 16;
+      rawF32[o + 0] = scene.splats.positions[i * 3 + 0];
+      rawF32[o + 1] = scene.splats.positions[i * 3 + 1];
+      rawF32[o + 2] = scene.splats.positions[i * 3 + 2];
+      rawU32[o + 3] = scene.splats.semanticIds[i] >>> 0;
 
-      scaleOp[i * 4 + 0] = scene.splats.scales[i * 3 + 0];
-      scaleOp[i * 4 + 1] = scene.splats.scales[i * 3 + 1];
-      scaleOp[i * 4 + 2] = scene.splats.scales[i * 3 + 2];
-      scaleOp[i * 4 + 3] = scene.splats.opacities[i];
+      rawF32[o + 4] = scene.splats.scales[i * 3 + 0];
+      rawF32[o + 5] = scene.splats.scales[i * 3 + 1];
+      rawF32[o + 6] = scene.splats.scales[i * 3 + 2];
+      rawF32[o + 7] = scene.splats.opacities[i];
 
-      sh0Pad[i * 4 + 0] = scene.splats.sh0[i * 3 + 0];
-      sh0Pad[i * 4 + 1] = scene.splats.sh0[i * 3 + 1];
-      sh0Pad[i * 4 + 2] = scene.splats.sh0[i * 3 + 2];
-      sh0Pad[i * 4 + 3] = 0;
+      rawF32[o + 8] = scene.splats.rotations[i * 4 + 0];
+      rawF32[o + 9] = scene.splats.rotations[i * 4 + 1];
+      rawF32[o + 10] = scene.splats.rotations[i * 4 + 2];
+      rawF32[o + 11] = scene.splats.rotations[i * 4 + 3];
+
+      rawF32[o + 12] = scene.splats.sh0[i * 3 + 0];
+      rawF32[o + 13] = scene.splats.sh0[i * 3 + 1];
+      rawF32[o + 14] = scene.splats.sh0[i * 3 + 2];
+      rawF32[o + 15] = 0;
     }
 
     const uploadStorage = (label: string, data: ArrayBufferView) => {
@@ -823,10 +838,7 @@ export class SplatPrismRenderer {
       return buf;
     };
 
-    this.splatPosSemBuf = uploadStorage('splatPosSem', posSem);
-    this.splatScaleOpBuf = uploadStorage('splatScaleOp', scaleOp);
-    this.splatRotBuf = uploadStorage('splatRot', scene.splats.rotations);
-    this.splatSh0Buf = uploadStorage('splatSh0', sh0Pad);
+    this.splatRawBuf = uploadStorage('splatsRaw', rawF32);
     this.splatShRestBuf = uploadStorage(
       'splatShRest',
       scene.splats.shRest ?? new Float32Array(4),
@@ -856,13 +868,10 @@ export class SplatPrismRenderer {
         layout: this.preprocessBgl0,
         entries: [
           { binding: 0, resource: { buffer: this.camUniformBuf } },
-          { binding: 1, resource: { buffer: this.splatPosSemBuf! } },
-          { binding: 2, resource: { buffer: this.splatScaleOpBuf! } },
-          { binding: 3, resource: { buffer: this.splatRotBuf! } },
-          { binding: 4, resource: { buffer: this.splatSh0Buf! } },
-          { binding: 5, resource: { buffer: this.splatShRestBuf! } },
-          { binding: 6, resource: { buffer: this.semStateBuf } },
-          { binding: 7, resource: { buffer: sliceBuf } },
+          { binding: 1, resource: { buffer: this.splatRawBuf! } },
+          { binding: 2, resource: { buffer: this.splatShRestBuf! } },
+          { binding: 3, resource: { buffer: this.semStateBuf } },
+          { binding: 4, resource: { buffer: sliceBuf } },
         ],
       });
     this.preprocessBg0 = makePreprocessBg0(this.sliceUniformBuf);
@@ -998,12 +1007,13 @@ export class SplatPrismRenderer {
           this.splatCount,
         );
 
+        // Studio ambient sky clear so upper cubemap faces reflect realistic skylight on metallic PBR
         const rPass = encoder.beginRenderPass({
           label: 'probeRaster',
           colorAttachments: [
             {
               view: faceView,
-              clearValue: { r: 0, g: 0, b: 0, a: 0 },
+              clearValue: { r: 0.24, g: 0.27, b: 0.34, a: 1.0 },
               loadOp: 'clear',
               storeOp: 'store',
             },
@@ -1156,22 +1166,27 @@ export class SplatPrismRenderer {
       }
     }
 
-    // 2. Lighting Probe Key Light Directional Ray Arrow
+    // 2. Lighting Probe Key Light Directional Ray Arrow (bold multi-strand gold beam)
     if (this.debugView === 'lighting-probe') {
       const est = this.getEstimatedLighting();
       const start = this.probePos;
-      const tip = vec3Add(start, vec3Scale(est.keyLightDir, 0.52));
-      pushLine(start, tip, 1.0, 0.86, 0.34, 0.98);
-      // Arrowhead fins
+      const tip = vec3Add(start, vec3Scale(est.keyLightDir, 0.56));
       const ref: Vec3 = Math.abs(est.keyLightDir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
       const u = vec3Normalize(vec3Cross(est.keyLightDir, ref));
       const v = vec3Cross(est.keyLightDir, u);
-      const back = vec3Add(start, vec3Scale(est.keyLightDir, 0.43));
+
+      pushLine(start, tip, 1.0, 0.90, 0.40, 1.0);
       for (const side of [u, vec3Scale(u, -1), v, vec3Scale(v, -1)]) {
-        pushLine(tip, vec3Add(back, vec3Scale(side, 0.04)), 1.0, 0.86, 0.34, 0.98);
+        const off = vec3Scale(side, 0.0045);
+        pushLine(vec3Add(start, off), vec3Add(tip, off), 1.0, 0.80, 0.28, 0.92);
+      }
+      // Arrowhead fins
+      const back = vec3Add(start, vec3Scale(est.keyLightDir, 0.45));
+      for (const side of [u, vec3Scale(u, -1), v, vec3Scale(v, -1)]) {
+        pushLine(tip, vec3Add(back, vec3Scale(side, 0.048)), 1.0, 0.90, 0.38, 1.0);
       }
       // Vertical drop stem down to desk so probe 3D height is crystal clear
-      pushLine(start, [start[0], 0.0, start[2]], 0.32, 0.84, 1.0, 0.6);
+      pushLine(start, [start[0], 0.0, start[2]], 0.32, 0.88, 1.0, 0.72);
     }
 
     // 3. Spatial Slicing Plane / Box Wireframe Gizmo
@@ -1329,7 +1344,7 @@ export class SplatPrismRenderer {
         },
       });
       p1a.setPipeline(this.virtualShadowPipeline);
-      p1a.setBindGroup(0, this.pbrBg0);
+      p1a.setBindGroup(0, this.depthOnlyBg0);
       for (let i = 0; i < activeBodies.length; i++) {
         const mesh = this.virtualMeshes.get(activeBodies[i].kind)!;
         p1a.setBindGroup(1, this.pbrObjBg, [i * OBJECT_UNIFORM_STRIDE]);
@@ -1355,7 +1370,7 @@ export class SplatPrismRenderer {
         },
       });
       p1b.setPipeline(this.realProxyShadowPipeline);
-      p1b.setBindGroup(0, this.pbrBg0);
+      p1b.setBindGroup(0, this.depthOnlyBg0);
       for (let i = 0; i < this.proxyMeshes.length; i++) {
         const pm = this.proxyMeshes[i];
         // Skip ID 0 floor plane from self-occluding objects sitting on top; cast from elevated props!
@@ -1372,7 +1387,38 @@ export class SplatPrismRenderer {
     }
 
     // =========================================================================
-    // Pass 2: Virtual PBR Geometry (+ Optional Proxy Mesh Depth Pre-Pass for JD #1)
+    // Pass 2A (Optional): Environment Proxy Mesh Depth Pre-Pass for JD #1 comparison
+    // Dedicated depth-only RenderPass so attachment state matches proxyDepthPrePassPipeline!
+    // =========================================================================
+    if (this.occlusionMode === 'proxy-mesh') {
+      const p2a = encoder.beginRenderPass({
+        label: 'pass2aProxyDepthPrePass',
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: this.virtualDepthTex.createView(),
+          depthClearValue: 1.0,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+        },
+      });
+      p2a.setPipeline(this.proxyDepthPrePassPipeline);
+      p2a.setBindGroup(0, this.depthOnlyBg0);
+      for (let i = 0; i < this.proxyMeshes.length; i++) {
+        const pm = this.proxyMeshes[i];
+        if (!pm.solidPosBuf || !pm.solidIdxBuf) continue;
+        const st = this.semanticStates[pm.semanticId];
+        const active = st ? st.visible && (!anyIsolated || st.isolated) : true;
+        if (!active) continue;
+        p2a.setBindGroup(1, this.proxyObjBg, [i * OBJECT_UNIFORM_STRIDE]);
+        p2a.setVertexBuffer(0, pm.solidPosBuf);
+        p2a.setIndexBuffer(pm.solidIdxBuf, 'uint32');
+        p2a.drawIndexed(pm.solidIdxCount);
+      }
+      p2a.end();
+    }
+
+    // =========================================================================
+    // Pass 2B: Virtual PBR Geometry (loads proxy depth when in 'proxy-mesh' mode)
     // =========================================================================
     {
       const p2 = encoder.beginRenderPass({
@@ -1389,27 +1435,10 @@ export class SplatPrismRenderer {
         depthStencilAttachment: {
           view: this.virtualDepthTex.createView(),
           depthClearValue: 1.0,
-          depthLoadOp: 'clear',
+          depthLoadOp: this.occlusionMode === 'proxy-mesh' ? 'load' : 'clear',
           depthStoreOp: 'store',
         },
       });
-
-      // In 'proxy-mesh' occlusion mode, write active Environment Proxy Meshes into virtualDepthTex first
-      if (this.occlusionMode === 'proxy-mesh') {
-        p2.setPipeline(this.proxyDepthPrePassPipeline);
-        p2.setBindGroup(0, this.pbrBg0);
-        for (let i = 0; i < this.proxyMeshes.length; i++) {
-          const pm = this.proxyMeshes[i];
-          if (!pm.solidPosBuf || !pm.solidIdxBuf) continue;
-          const st = this.semanticStates[pm.semanticId];
-          const active = st ? st.visible && (!anyIsolated || st.isolated) : true;
-          if (!active) continue;
-          p2.setBindGroup(1, this.proxyObjBg, [i * OBJECT_UNIFORM_STRIDE]);
-          p2.setVertexBuffer(0, pm.solidPosBuf);
-          p2.setIndexBuffer(pm.solidIdxBuf, 'uint32');
-          p2.drawIndexed(pm.solidIdxCount);
-        }
-      }
 
       p2.setPipeline(this.virtualPbrPipeline);
       p2.setBindGroup(0, this.pbrBg0);
@@ -1578,6 +1607,7 @@ export class SplatPrismRenderer {
         .then(() => {
           const raw = new Uint32Array(this.visibleReadbackBuf.getMappedRange());
           this.lastVisibleCount = raw[1];
+          this.hasVisibleReadback = true;
           this.visibleReadbackBuf.unmap();
           this.visibleReadbackInFlight = false;
         })
@@ -1592,7 +1622,7 @@ export class SplatPrismRenderer {
       fps: this.smoothFps,
       frameMs: this.smoothFrameMs,
       totalSplats: this.splatCount,
-      visibleSplats: this.lastVisibleCount || this.splatCount,
+      visibleSplats: this.hasVisibleReadback ? this.lastVisibleCount : this.splatCount,
       gpuTimingsSupported: this.timer.supported,
       preprocessMs: this.timer.getSlotMs(0),
       sortMs: this.timer.getSlotMs(1),

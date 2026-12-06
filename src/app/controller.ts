@@ -111,8 +111,8 @@ export class AppController {
       this.physics.step(dt);
 
       if (this.autoSweepSlice && this.slice.mode === 'plane') {
-        this.sweepPhase += dt * 0.95;
-        const span = Math.max(0.55, this.scene.bounds.radius * 0.58);
+        this.sweepPhase += dt * 0.65;
+        const span = Math.max(0.38, Math.min(0.46, this.scene.bounds.radius * 0.36));
         const offset = Math.sin(this.sweepPhase) * span;
         const n = vec3Normalize(this.slice.planeNormal);
         this.slice.planeOrigin = [
@@ -373,7 +373,7 @@ export class AppController {
 
   private handleResize = (): void => {
     const rect = this.canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const w = Math.max(0, Math.floor(rect.width * dpr));
     const h = Math.max(0, Math.floor(rect.height * dpr));
     if (w === 0 || h === 0) return;

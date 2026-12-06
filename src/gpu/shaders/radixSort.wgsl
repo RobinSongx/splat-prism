@@ -6,14 +6,14 @@ struct SortUniform {
   numTiles: u32,
   _pad0: u32,
   _pad1: u32,
-};
+}
 
 struct DrawIndirectArgs {
   vertexCount: u32,
   instanceCount: u32,
   firstVertex: u32,
   firstInstance: u32,
-};
+}
 
 @group(0) @binding(0) var<uniform> params: SortUniform;
 @group(0) @binding(1) var<storage, read> drawArgs: DrawIndirectArgs;

@@ -148,7 +148,7 @@ class SplatBuilder {
     const areaZ = 4 * half[0] * half[1];
     const totalArea = 2 * (areaX + areaY + areaZ);
     const avgSplatArea = totalArea / Math.max(1, count);
-    const baseRadius = Math.sqrt(avgSplatArea) * 0.95 * scaleFactor;
+    const baseRadius = Math.sqrt(avgSplatArea) * 0.78 * scaleFactor;
     const thin = Math.max(0.0025, baseRadius * 0.28);
 
     const pTop = areaY / totalArea;
@@ -268,7 +268,7 @@ export function generateStudioDeskScene(): SceneData {
       const p: Vec3 = [x, -0.002 + (rng() - 0.5) * 0.002, z];
       const n: Vec3 = [0, 1, 0];
       const col = bakeStudioRadiance(p, n, woodColor(p, n));
-      b.add(p, n, 0.0145, 0.0035, 0.0145, 0.96, col, 0);
+      b.add(p, n, 0.0108, 0.0026, 0.0108, 0.96, col, 0);
     }
   }
   // Desk slab sides & front thickness
@@ -285,7 +285,7 @@ export function generateStudioDeskScene(): SceneData {
     const p: Vec3 = [x, y, -0.78];
     const n: Vec3 = [0, 0, 1];
     const col = bakeStudioRadiance(p, n, wallColor(p));
-    b.add(p, n, 0.024, 0.005, 0.024, 0.92, col, 0);
+    b.add(p, n, 0.017, 0.004, 0.017, 0.93, col, 0);
   }
   for (let i = 0; i < 6500; i++) {
     const z = -0.78 + rng() * 1.54;
@@ -293,7 +293,7 @@ export function generateStudioDeskScene(): SceneData {
     const p: Vec3 = [-1.18, y, z];
     const n: Vec3 = [1, 0, 0];
     const col = bakeStudioRadiance(p, n, wallColor(p));
-    b.add(p, n, 0.024, 0.005, 0.024, 0.92, col, 0);
+    b.add(p, n, 0.017, 0.004, 0.017, 0.93, col, 0);
   }
 
   // =========================================================================

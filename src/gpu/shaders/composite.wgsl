@@ -9,7 +9,7 @@ struct CameraUniform {
   viewportFar: vec4<f32>,
   focalCounts: vec4<f32>,
   flagsTime: vec4<f32>,
-};
+}
 
 struct LightingUniform {
   lightViewProj: mat4x4<f32>,
@@ -19,7 +19,7 @@ struct LightingUniform {
   ambientShadowBias: vec4<f32>,
   probePosRadius: vec4<f32>,
   shadowParams: vec4<f32>,
-};
+}
 
 struct SliceUniform {
   planeOriginMode: vec4<f32>,
@@ -28,13 +28,13 @@ struct SliceUniform {
   boxMax: vec4<f32>,
   edgeColor: vec4<f32>,
   extra: vec4<u32>,
-};
+}
 
 struct SemanticClassGpu {
-  meta: vec4<u32>,
+  info: vec4<u32>,
   tint: vec4<f32>,
   offset: vec4<f32>,
-};
+}
 
 @group(0) @binding(0) var<uniform> cam: CameraUniform;
 @group(0) @binding(1) var<uniform> light: LightingUniform;
@@ -56,7 +56,7 @@ struct SemanticClassGpu {
 struct VsOut {
   @builtin(position) position: vec4<f32>,
   @location(0) uv: vec2<f32>,
-};
+}
 
 @vertex
 fn vsFullScreen(@builtin(vertex_index) vid: u32) -> VsOut {
@@ -147,11 +147,11 @@ fn studioBackdrop(uv: vec2<f32>) -> vec3<f32> {
 }
 
 fn sampleCubemapStrip(uv: vec2<f32>) -> vec4<f32> {
-  // Bottom-right compact 6-face cubemap preview strip for Lighting Probe debug mode
-  let x0 = 0.58;
-  let x1 = 0.98;
+  // Bottom-center unobstructed 6-face cubemap preview strip for Lighting Probe debug mode
+  let x0 = 0.27;
+  let x1 = 0.72;
   let y0 = 0.82;
-  let y1 = 0.96;
+  let y1 = 0.93;
   if (uv.x < x0 || uv.x > x1 || uv.y < y0 || uv.y > y1) {
     return vec4<f32>(0.0);
   }
@@ -264,7 +264,7 @@ fn fsComposite(in: VsOut) -> @location(0) vec4<f32> {
       let sid = min(rawSemId - 1u, 63u);
       let sem = semStates[sid];
       let baseMask = sem.tint.rgb;
-      let isHi = (sem.meta.x & 2u) != 0u;
+      let isHi = (sem.info.x & 2u) != 0u;
       let shaded = mix(baseMask * 0.82, acesToneMap(litSplatRgb), 0.22) + select(vec3<f32>(0.0), vec3<f32>(0.25), isHi);
       return vec4<f32>(linearToSrgb(shaded), 1.0);
     }
@@ -272,8 +272,8 @@ fn fsComposite(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   if (debugMode == 6u) {
-    // Mode 6: Overdraw / Splat Density Heatmap
-    let normOverdraw = clamp(log2(1.0 + overdraw) / 6.5, 0.0, 1.0);
+    // Mode 6: Overdraw / Splat Density Heatmap (log scale over 0..48 overlapping splats/px)
+    let normOverdraw = clamp(log2(1.0 + overdraw) / 5.6, 0.0, 1.0);
     let heat = select(vec3<f32>(0.02, 0.03, 0.05), turboColormap(normOverdraw), overdraw > 0.5);
     return vec4<f32>(heat, 1.0);
   }

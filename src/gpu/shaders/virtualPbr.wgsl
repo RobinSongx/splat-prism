@@ -10,7 +10,7 @@ struct CameraUniform {
   viewportFar: vec4<f32>,
   focalCounts: vec4<f32>,
   flagsTime: vec4<f32>,
-};
+}
 
 struct LightingUniform {
   lightViewProj: mat4x4<f32>,
@@ -20,17 +20,17 @@ struct LightingUniform {
   ambientShadowBias: vec4<f32>,
   probePosRadius: vec4<f32>,
   shadowParams: vec4<f32>,
-};
+}
 
 struct ObjectUniform {
   model: mat4x4<f32>,
   baseColorMetallic: vec4<f32>,
   emissiveRoughness: vec4<f32>,
-};
+}
 
 struct ProxyUniform {
   offset: vec4<f32>,
-};
+}
 
 @group(0) @binding(0) var<uniform> cam: CameraUniform;
 @group(0) @binding(1) var<uniform> light: LightingUniform;
@@ -46,14 +46,14 @@ struct VsIn {
   @location(0) position: vec3<f32>,
   @location(1) normal: vec3<f32>,
   @location(2) uv: vec2<f32>,
-};
+}
 
 struct VsOut {
   @builtin(position) position: vec4<f32>,
   @location(0) worldPos: vec3<f32>,
   @location(1) worldNormal: vec3<f32>,
   @location(2) uv: vec2<f32>,
-};
+}
 
 const PI: f32 = 3.14159265359;
 const SH_C0: f32 = 0.28209479177387814;

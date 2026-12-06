@@ -52,6 +52,17 @@ export async function initWebGPU(canvas: HTMLCanvasElement): Promise<GpuContext>
     },
   });
 
+  const capturedErrors: string[] = [];
+  (window as unknown as { __WEBGPU_ERRORS__?: string[] }).__WEBGPU_ERRORS__ = capturedErrors;
+  device.addEventListener('uncapturederror', (event) => {
+    const err = (event as GPUUncapturedErrorEvent).error;
+    const msg = err?.message ?? String(err);
+    if (capturedErrors.length < 8) {
+      capturedErrors.push(msg);
+      console.error(`[WebGPU Error #${capturedErrors.length}]`, msg);
+    }
+  });
+
   const context = canvas.getContext('webgpu');
   if (!context) {
     throw new Error('无法初始化 canvas WebGPU 上下文。');
