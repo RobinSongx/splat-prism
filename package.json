@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "析光 · SplatPrism — Pure Native WebGPU + WGSL Mixed-Reality 3DGS Fusion Sandbox & Algorithm Visualization Workbench",
+  "description": "Real-time native WebGPU + WGSL mixed-reality workbench for 3D Gaussian Splatting (1M-3M+ splats, .ply/.splat/.spz/.sog, zero 3D engine deps)",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

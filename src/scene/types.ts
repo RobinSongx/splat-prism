@@ -29,10 +29,14 @@ export interface SplatArrays {
   sh0: Float32Array;
   /** optional length = count * restFloatsPerSplat (9 for deg1, 24 for deg2, 45 for deg3) */
   shRest?: Float32Array;
+  /** packed IEEE-754 float16 pairs (2 per u32) for high-density 1M-3M+ SH1-3 scenes */
+  shRestPacked?: Uint32Array;
   /** length = count (semantic class ID in 0..63) */
   semanticIds: Uint32Array;
   /** true when input carried authored semantic_id labels */
   hasAuthoredSemantics?: boolean;
+  /** 'linear' for procedural HDR Studio Desk; 'srgb' for standard INRIA/Polycam/Postshot PLY/Splat */
+  colorSpace?: 'linear' | 'srgb';
 }
 
 export interface SemanticClassDef {

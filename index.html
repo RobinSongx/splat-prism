@@ -5,14 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>析光 · SplatPrism — WebGPU Mixed-Reality 3DGS Workbench</title>
   </head>
-  <body>
+  <body data-preset="occlusion-bounce">
     <div id="app">
       <canvas id="gpu-canvas"></canvas>
       <div id="hud-root"></div>
       <div id="drop-overlay" class="drop-overlay hidden">
         <div class="drop-card">
-          <div class="drop-title">松手导入 3DGS 场景</div>
-          <div class="drop-sub">支持标准二进制 .ply / 32-byte .splat，可同时拖入伴随 .meta.json（超过 30 万高斯自动抽稀）</div>
+          <div class="drop-icon" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          </div>
+          <div class="drop-title" id="drop-title">释放以导入 3DGS 场景</div>
+          <div class="drop-sub" id="drop-sub">支持 .ply / .splat / .spz / .sog 及可选 .meta.json · 原生支持百万级全量渲染</div>
         </div>
       </div>
       <div id="fallback-root" class="fallback-root hidden"></div>

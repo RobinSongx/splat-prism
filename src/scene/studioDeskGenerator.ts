@@ -231,6 +231,7 @@ class SplatBuilder {
         sh0,
         semanticIds,
         hasAuthoredSemantics: true,
+        colorSpace: 'linear' as const,
       },
       classCounts: this.classCounts,
       bounds,
@@ -258,42 +259,50 @@ export function generateStudioDeskScene(): SceneData {
     return [0.32 + g * 0.14, 0.21 + g * 0.095, 0.13 + g * 0.055];
   };
 
-  // Top surface dense grid + jitter for seamless tabletop at y = 0.0
-  const deskCols = 160;
-  const deskRows = 110;
+  // Top surface dense stratified grid with tight radii for razor-clean tabletop at y = 0.0
+  const deskCols = 180;
+  const deskRows = 120;
   for (let r = 0; r < deskRows; r++) {
     for (let c = 0; c < deskCols; c++) {
-      const x = -1.15 + ((c + 0.2 + rng() * 0.6) / deskCols) * 2.3;
-      const z = -0.74 + ((r + 0.2 + rng() * 0.6) / deskRows) * 1.48;
-      const p: Vec3 = [x, -0.002 + (rng() - 0.5) * 0.002, z];
+      const x = -1.15 + ((c + 0.35 + rng() * 0.3) / deskCols) * 2.3;
+      const z = -0.74 + ((r + 0.35 + rng() * 0.3) / deskRows) * 1.48;
+      const p: Vec3 = [x, -0.0015 + (rng() - 0.5) * 0.001, z];
       const n: Vec3 = [0, 1, 0];
       const col = bakeStudioRadiance(p, n, woodColor(p, n));
-      b.add(p, n, 0.0108, 0.0026, 0.0108, 0.96, col, 0);
+      b.add(p, n, 0.0086, 0.0022, 0.0086, 0.97, col, 0);
     }
   }
   // Desk slab sides & front thickness
-  b.addBoxSurface([0, -0.03, 0], [1.15, 0.03, 0.74], 4200, rng, 0, woodColor, 1.05, 0.95);
+  b.addBoxSurface([0, -0.03, 0], [1.15, 0.03, 0.74], 4200, rng, 0, woodColor, 0.84, 0.96);
 
-  // Studio back wall (z = -0.78) & left accent wall (x = -1.18) with subtle vertical plaster texture
+  // Studio back wall (z = -0.78) & left accent wall (x = -1.18): stratified grid for razor-clean edges
   const wallColor = (p: Vec3): Vec3 => {
     const tex = Math.sin(p[0] * 14 + p[1] * 21) * 0.015;
     return [0.22 + tex, 0.24 + tex, 0.28 + tex];
   };
-  for (let i = 0; i < 10500; i++) {
-    const x = -1.18 + rng() * 2.36;
-    const y = -0.06 + rng() * 1.18;
-    const p: Vec3 = [x, y, -0.78];
-    const n: Vec3 = [0, 0, 1];
-    const col = bakeStudioRadiance(p, n, wallColor(p));
-    b.add(p, n, 0.017, 0.004, 0.017, 0.93, col, 0);
+  const bwCols = 150;
+  const bwRows = 85;
+  for (let r = 0; r < bwRows; r++) {
+    for (let c = 0; c < bwCols; c++) {
+      const x = -1.18 + ((c + 0.35 + rng() * 0.3) / bwCols) * 2.36;
+      const y = -0.06 + ((r + 0.35 + rng() * 0.3) / bwRows) * 1.18;
+      const p: Vec3 = [x, y, -0.78];
+      const n: Vec3 = [0, 0, 1];
+      const col = bakeStudioRadiance(p, n, wallColor(p));
+      b.add(p, n, 0.0108, 0.0028, 0.0108, 0.96, col, 0);
+    }
   }
-  for (let i = 0; i < 6500; i++) {
-    const z = -0.78 + rng() * 1.54;
-    const y = -0.06 + rng() * 1.18;
-    const p: Vec3 = [-1.18, y, z];
-    const n: Vec3 = [1, 0, 0];
-    const col = bakeStudioRadiance(p, n, wallColor(p));
-    b.add(p, n, 0.017, 0.004, 0.017, 0.93, col, 0);
+  const lwCols = 100;
+  const lwRows = 85;
+  for (let r = 0; r < lwRows; r++) {
+    for (let c = 0; c < lwCols; c++) {
+      const z = -0.78 + ((c + 0.35 + rng() * 0.3) / lwCols) * 1.54;
+      const y = -0.06 + ((r + 0.35 + rng() * 0.3) / lwRows) * 1.18;
+      const p: Vec3 = [-1.18, y, z];
+      const n: Vec3 = [1, 0, 0];
+      const col = bakeStudioRadiance(p, n, wallColor(p));
+      b.add(p, n, 0.0108, 0.0028, 0.0108, 0.96, col, 0);
+    }
   }
 
   // =========================================================================
@@ -461,8 +470,8 @@ export function generateStudioDeskScene(): SceneData {
         }
         return bk.cover;
       },
-      1.0,
-      0.96,
+      0.84,
+      0.97,
     );
   }
 
@@ -536,21 +545,21 @@ export function generateStudioDeskScene(): SceneData {
     return [0.46 + grain * 0.12, 0.32 + grain * 0.08, 0.20 + grain * 0.05];
   };
   // Elevated bridge top deck
-  b.addBoxSurface([0.02, 0.178, -0.18], [0.34, 0.018, 0.155], 8500, rng, 5, riserWood, 1.0, 0.96);
+  b.addBoxSurface([0.02, 0.178, -0.18], [0.34, 0.018, 0.155], 8500, rng, 5, riserWood, 0.84, 0.97);
   // Left leg
-  b.addBoxSurface([-0.285, 0.08, -0.18], [0.032, 0.08, 0.145], 3000, rng, 5, riserWood, 1.0, 0.96);
+  b.addBoxSurface([-0.285, 0.08, -0.18], [0.032, 0.08, 0.145], 3000, rng, 5, riserWood, 0.84, 0.97);
   // Right leg
-  b.addBoxSurface([0.325, 0.08, -0.18], [0.032, 0.08, 0.145], 3000, rng, 5, riserWood, 1.0, 0.96);
+  b.addBoxSurface([0.325, 0.08, -0.18], [0.032, 0.08, 0.145], 3000, rng, 5, riserWood, 0.84, 0.97);
 
   const built = b.build();
 
   const semantics: SemanticClassDef[] = [
-    { id: 0, name: '胡桃木桌面与背景', color: [0.42, 0.56, 0.72], splatCount: built.classCounts.get(0) ?? 0 },
-    { id: 1, name: '陶瓷马克杯', color: [0.95, 0.52, 0.28], splatCount: built.classCounts.get(1) ?? 0 },
-    { id: 2, name: '暖光护眼台灯', color: [0.98, 0.82, 0.25], splatCount: built.classCounts.get(2) ?? 0 },
-    { id: 3, name: '精装书堆', color: [0.34, 0.78, 0.56], splatCount: built.classCounts.get(3) ?? 0 },
-    { id: 4, name: '桌面绿植盆栽', color: [0.62, 0.46, 0.96], splatCount: built.classCounts.get(4) ?? 0 },
-    { id: 5, name: '木质增高桥架', color: [0.94, 0.36, 0.62], splatCount: built.classCounts.get(5) ?? 0 },
+    { id: 0, name: '桌面与背景', color: [0.42, 0.56, 0.72], splatCount: built.classCounts.get(0) ?? 0 },
+    { id: 1, name: '马克杯', color: [0.95, 0.52, 0.28], splatCount: built.classCounts.get(1) ?? 0 },
+    { id: 2, name: '台灯', color: [0.98, 0.82, 0.25], splatCount: built.classCounts.get(2) ?? 0 },
+    { id: 3, name: '书堆', color: [0.34, 0.78, 0.56], splatCount: built.classCounts.get(3) ?? 0 },
+    { id: 4, name: '盆栽', color: [0.62, 0.46, 0.96], splatCount: built.classCounts.get(4) ?? 0 },
+    { id: 5, name: '木质支架', color: [0.94, 0.36, 0.62], splatCount: built.classCounts.get(5) ?? 0 },
   ];
 
   // Exact 1:1 per-semantic proxy colliders aligned with generated geometry

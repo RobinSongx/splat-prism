@@ -54,6 +54,7 @@ export class LightProbeEstimator {
     splatCount: number;
     shDegree: number;
     anyIsolated: boolean;
+    isSrgbScene: boolean;
     renderFace: ProbeFaceRenderCallback;
   } | null = null;
 
@@ -143,6 +144,7 @@ export class LightProbeEstimator {
     splatCount: number,
     shDegree: number,
     anyIsolated: boolean,
+    isSrgbScene: boolean,
     renderFace: ProbeFaceRenderCallback,
   ): Promise<EstimatedLighting> {
     if (this.readingBack) {
@@ -151,6 +153,7 @@ export class LightProbeEstimator {
         splatCount,
         shDegree,
         anyIsolated,
+        isSrgbScene,
         renderFace,
       };
       return this.latestLighting;
@@ -163,12 +166,14 @@ export class LightProbeEstimator {
         splatCount: number;
         shDegree: number;
         anyIsolated: boolean;
+        isSrgbScene: boolean;
         renderFace: ProbeFaceRenderCallback;
       } | null = {
         probePos: [...probePos],
         splatCount,
         shDegree,
         anyIsolated,
+        isSrgbScene,
         renderFace,
       };
 
@@ -188,9 +193,10 @@ export class LightProbeEstimator {
     splatCount: number;
     shDegree: number;
     anyIsolated: boolean;
+    isSrgbScene: boolean;
     renderFace: ProbeFaceRenderCallback;
   }): Promise<void> {
-    const { probePos, splatCount, shDegree, anyIsolated, renderFace } = req;
+    const { probePos, splatCount, shDegree, anyIsolated, isSrgbScene, renderFace } = req;
     const near = 0.04;
     const far = 25.0;
     const baseProj = mat4PerspectiveZeroToOne(Math.PI / 2, 1.0, near, far);
@@ -218,6 +224,7 @@ export class LightProbeEstimator {
         splatCount,
         shDegree,
         anyIsolated,
+        isSrgbScene,
       });
 
       const encoder = this.device.createCommandEncoder({ label: `probeFace_${f}` });

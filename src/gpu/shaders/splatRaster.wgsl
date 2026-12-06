@@ -1,6 +1,6 @@
 // Pass 4A (MRT Hybrid Splat Raster), Pass 4B (Core Hard Depth + Semantic ID),
 // and Pass 0 (Single-target Light Probe Cubemap Face Raster)
-// Uses tight eigen-oriented ellipse quads for ~4x lower overdraw and exact EWA Gaussian falloff.
+// Fetches compact 32-byte ProjectedSplat records for 2x lower vertex-fetch bandwidth on 1M-2M+ scenes.
 
 struct CameraUniform {
   view: mat4x4<f32>,
@@ -14,10 +14,8 @@ struct CameraUniform {
 }
 
 struct ProjectedSplat {
-  centerDepth: vec4<f32>,  // xy = ndcCenter, z = viewZ, w = ndcZ
-  axesPx: vec4<f32>,       // xy = major axis (px), zw = minor axis (px)
-  color: vec4<f32>,        // rgb = linear color, a = opacity
-  info: vec4<f32>,         // x = bitcast<f32>(semanticId), y = sliceEdge, z = highlightGlow, w = 0
+  ndcAxis1: vec4<u32>,      // x = f32 ndc.x, y = f32 ndc.y, z = f32 ndc.z, w = f16(axis1.xy)
+  axis2ColMeta: vec4<u32>,  // x = f16(axis2.xy), y = f16(r,g), z = f16(b,a), w = f16(viewZ) | (sem<<16) | (hi<<22) | (slice<<24)
 }
 
 @group(0) @binding(0) var<uniform> cam: CameraUniform;
@@ -53,18 +51,31 @@ fn vsMain(
   let s = projected[splatIdx];
   let corner = QUAD_CORNERS[vid];
 
-  let deltaPx = corner.x * s.axesPx.xy + corner.y * s.axesPx.zw;
+  let ndcCenter = vec2<f32>(bitcast<f32>(s.ndcAxis1.x), bitcast<f32>(s.ndcAxis1.y));
+  let ndcZ = bitcast<f32>(s.ndcAxis1.z);
+  let axis1 = unpack2x16float(s.ndcAxis1.w);
+  let axis2 = unpack2x16float(s.axis2ColMeta.x);
+  let colRG = unpack2x16float(s.axis2ColMeta.y);
+  let colBA = unpack2x16float(s.axis2ColMeta.z);
+  let metaWord = s.axis2ColMeta.w;
+
+  let viewZ = unpack2x16float(metaWord & 0xffffu).x;
+  let semId = (metaWord >> 16u) & 63u;
+  let highlighted = select(0.0, 1.0, ((metaWord >> 22u) & 1u) != 0u);
+  let sliceEdge = f32((metaWord >> 24u) & 255u) / 255.0;
+
+  let deltaPx = corner.x * axis1 + corner.y * axis2;
   let vp = cam.viewportFar.xy;
   let ndcOffset = vec2<f32>(deltaPx.x * 2.0 / vp.x, deltaPx.y * 2.0 / vp.y);
-  let ndcPos = vec2<f32>(s.centerDepth.x + ndcOffset.x, s.centerDepth.y + ndcOffset.y);
+  let ndcPos = ndcCenter + ndcOffset;
 
   var out: VsOut;
-  out.position = vec4<f32>(ndcPos, s.centerDepth.w, 1.0);
+  out.position = vec4<f32>(ndcPos, ndcZ, 1.0);
   out.localCoord = corner * SIGMA_SCALE;
-  out.color = s.color;
-  out.viewDepth = s.centerDepth.z;
-  out.semanticId = bitcast<u32>(s.info.x);
-  out.sliceAndHighlight = s.info.yz;
+  out.color = vec4<f32>(colRG.x, colRG.y, colBA.x, colBA.y);
+  out.viewDepth = viewZ;
+  out.semanticId = semId;
+  out.sliceAndHighlight = vec2<f32>(sliceEdge, highlighted);
   return out;
 }
 

@@ -5,7 +5,10 @@ import type { EstimatedLighting } from '../math/sh';
 import { screenRayFromPointer, type Vec3, vec3Dot, vec3Normalize } from '../math/vec';
 import { RigidBodyWorld } from '../physics/rigidBodyWorld';
 import type { VirtualObjectKind } from '../physics/shapes';
-import { parseMetaJson, parsePlyBuffer, parseSplatBuffer } from '../scene/plyLoader';
+import { flipSplatsVerticalInPlace, onboardRawSplats } from '../scene/autoOnboarding';
+import { parseMetaJson, parsePlyFile, parseSplatFile } from '../scene/plyLoader';
+import { parseSogFile } from '../scene/sogLoader';
+import { parseSpzFile } from '../scene/spzLoader';
 import { generateStudioDeskScene } from '../scene/studioDeskGenerator';
 import {
   createDefaultSliceParams,
@@ -17,11 +20,19 @@ import {
   type SemanticClassState,
   type SliceParams,
 } from '../scene/types';
+import {
+  detectInitialLocale,
+  getStrings,
+  localizeSemanticName,
+  persistLocale,
+  type Locale,
+} from './i18n';
 import { applyDemoPreset, type DemoPresetId } from './presets';
 
 export type InteractionTool = 'spawn' | 'semantic' | 'probe';
 
 export interface AppSnapshot {
+  locale: Locale;
   scene: SceneData;
   activePreset: DemoPresetId | null;
   debugView: DebugViewMode;
@@ -47,6 +58,7 @@ export class AppController {
   private physics: RigidBodyWorld;
 
   private scene: SceneData;
+  private locale: Locale = detectInitialLocale();
   private semanticStates: SemanticClassState[];
   private slice: SliceParams = createDefaultSliceParams();
   private activePreset: DemoPresetId | null = 'occlusion-bounce';
@@ -157,10 +169,13 @@ export class AppController {
       this.onToast?.(notice.message, notice.level);
     }
     this.emitState();
+    // Kick off Pass 0 cubemap -> L2 SH estimation asynchronously so Frame 1 never blocks
+    void this.renderer.recomputeLightProbe().then(() => this.emitState());
   }
 
   getSnapshot(): AppSnapshot {
     return {
+      locale: this.locale,
       scene: this.scene,
       activePreset: this.activePreset,
       debugView: this.debugView,
@@ -181,6 +196,17 @@ export class AppController {
 
   private emitState(): void {
     this.onStateChange?.(this.getSnapshot());
+  }
+
+  setLocale(locale: Locale): void {
+    if (this.locale === locale) return;
+    this.locale = locale;
+    persistLocale(locale);
+    this.emitState();
+  }
+
+  toggleLocale(): void {
+    this.setLocale(this.locale === 'zh' ? 'en' : 'zh');
   }
 
   runPreset(id: DemoPresetId): void {
@@ -209,7 +235,7 @@ export class AppController {
     if (id === 'lighting-probe') {
       void this.renderer.recomputeLightProbe().then(() => this.emitState());
     }
-    this.onToast?.(res.toast, 'info');
+    this.onToast?.(getStrings(this.locale).presets[id].toast, 'info');
     this.emitState();
   }
 
@@ -233,7 +259,7 @@ export class AppController {
 
   async recomputeLightProbe(): Promise<void> {
     await this.renderer.recomputeLightProbe();
-    this.onToast?.('已完成 64×64×6 Cubemap → L2 球谐与主光源在线重估计', 'info');
+    this.onToast?.(getStrings(this.locale).toastProbeResampled, 'info');
     this.emitState();
   }
 
@@ -342,10 +368,10 @@ export class AppController {
 
   async loadFiles(files: FileList | File[]): Promise<void> {
     const list = Array.from(files);
-    const modelFile = list.find((f) => /\.(ply|splat)$/i.test(f.name));
+    const modelFile = list.find((f) => /\.(ply|splat|spz|sog)$/i.test(f.name));
     const metaFile = list.find((f) => /\.json$/i.test(f.name));
     if (!modelFile) {
-      this.onToast?.('请拖入标准二进制 .ply 或 32-byte .splat 文件', 'warning');
+      this.onToast?.(getStrings(this.locale).toastInvalidFile, 'warning');
       return;
     }
 
@@ -354,16 +380,51 @@ export class AppController {
       if (metaFile) {
         meta = parseMetaJson(await metaFile.text());
       }
-      const buf = await modelFile.arrayBuffer();
-      const loaded = /\.ply$/i.test(modelFile.name)
-        ? parsePlyBuffer(buf, modelFile.name, meta)
-        : parseSplatBuffer(buf, modelFile.name, meta);
+      const maxBufferBytes = Math.min(
+        this.gpu.maxStorageBufferBindingSize,
+        this.gpu.maxBufferSize,
+      );
+      let lastPct = -1;
+      const loadOpts = {
+        maxBufferBytes,
+        onProgress: (pct: number, loaded: number, total: number) => {
+          if (pct - lastPct >= 15 || pct === 100) {
+            lastPct = pct;
+            this.onToast?.(
+              getStrings(this.locale).toastLoading(modelFile.name, pct, loaded, total),
+              'info',
+            );
+          }
+        },
+      };
+      const lower = modelFile.name.toLowerCase();
+      const loaded = lower.endsWith('.ply')
+        ? await parsePlyFile(modelFile, meta, loadOpts)
+        : lower.endsWith('.spz')
+          ? await parseSpzFile(modelFile, meta, loadOpts)
+          : lower.endsWith('.sog')
+            ? await parseSogFile(modelFile, meta, loadOpts)
+            : await parseSplatFile(modelFile, meta, loadOpts);
       this.activePreset = null;
       await this.activateScene(loaded, true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.onToast?.(`导入失败：${msg}`, 'warning');
+      this.onToast?.(getStrings(this.locale).toastLoadFailed(msg), 'warning');
     }
+  }
+
+  async flipSceneVertical(): Promise<void> {
+    const arrays = this.scene.splats;
+    flipSplatsVerticalInPlace(arrays);
+    const rebuilt = onboardRawSplats(arrays, this.scene.name);
+    rebuilt.notices = [
+      {
+        level: 'info',
+        message: getStrings(this.locale).toastFlippedY(this.scene.name),
+      },
+    ];
+    this.activePreset = null;
+    await this.activateScene(rebuilt, true);
   }
 
   async reloadStudioDesk(): Promise<void> {
@@ -374,7 +435,7 @@ export class AppController {
 
   private handleResize = (): void => {
     const rect = this.canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
     const w = Math.max(0, Math.floor(rect.width * dpr));
     const h = Math.max(0, Math.floor(rect.height * dpr));
     if (w === 0 || h === 0) return;
@@ -397,8 +458,11 @@ export class AppController {
       if (pick.semanticId !== null) {
         this.selectSemantic(pick.semanticId);
         const def = this.scene.semantics.find((s) => s.id === pick.semanticId);
+        const displayName = def
+          ? localizeSemanticName(this.scene.name, def.id, def.name, this.locale)
+          : `#${pick.semanticId}`;
         this.onToast?.(
-          `已选中语义类别 #${pick.semanticId}「${def?.name ?? '未知'}」，可在右侧隐藏、孤立或抬起`,
+          getStrings(this.locale).toastSelectedSemantic(displayName, pick.semanticId),
           'info',
         );
       } else {
@@ -437,7 +501,11 @@ export class AppController {
       }
       await this.renderer.recomputeLightProbe();
       this.onToast?.(
-        `光照探针已移至 (${nextProbe[0].toFixed(2)}, ${nextProbe[1].toFixed(2)}, ${nextProbe[2].toFixed(2)}) 并重新采样 SH`,
+        getStrings(this.locale).toastProbeMoved(
+          nextProbe[0].toFixed(2),
+          nextProbe[1].toFixed(2),
+          nextProbe[2].toFixed(2),
+        ),
         'info',
       );
       this.emitState();

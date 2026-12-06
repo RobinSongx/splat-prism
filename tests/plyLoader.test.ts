@@ -84,7 +84,7 @@ function makeBinaryPly(
   return buf;
 }
 
-describe('PLY / Splat loader and 300K importance decimation', () => {
+describe('PLY / Splat loader and native 3M+ full-resolution support', () => {
   it('parses binary INRIA PLY with SH0 + semantic_id and decodes sigmoid/exp/quat', () => {
     const buf = makeBinaryPly(40, { shRest: 0, withSemantic: true });
     const scene = parsePlyBuffer(buf, 'test_sh0.ply');
@@ -105,6 +105,9 @@ describe('PLY / Splat loader and 300K importance decimation', () => {
     expect(scene.splats.shDegree).toBe(3);
     expect(scene.splats.shRest).toBeDefined();
     expect(scene.splats.shRest!.length).toBe(24 * 45);
+    expect(scene.splats.shRestPacked).toBeDefined();
+    expect(scene.splats.shRestPacked!.length).toBe(24 * 23);
+    expect(scene.splats.colorSpace).toBe('srgb');
   });
 
   it('parses standard 32-byte .splat format', () => {
@@ -167,7 +170,34 @@ describe('PLY / Splat loader and 300K importance decimation', () => {
       if (res.arrays.semanticIds[i] === 1) highCount++;
     }
     expect(highCount).toBe(50);
-    expect(MAX_SPLATS).toBe(300_000);
+    expect(MAX_SPLATS).toBeGreaterThanOrEqual(2_000_000);
+  });
+
+  it('loads 350K+ splat scenes at 100% full resolution without decimation via fast zero-GC onboarding', () => {
+    const count = 350_000;
+    const buf = new ArrayBuffer(count * 32);
+    const dv = new DataView(buf);
+    for (let i = 0; i < count; i++) {
+      const o = i * 32;
+      dv.setFloat32(o + 0, ((i % 700) / 700 - 0.5) * 2.0, true);
+      dv.setFloat32(o + 4, i < 200_000 ? 0.0 : 0.35, true);
+      dv.setFloat32(o + 8, ((Math.floor(i / 700) % 500) / 500 - 0.5) * 2.0, true);
+      dv.setFloat32(o + 12, 0.02, true);
+      dv.setFloat32(o + 16, 0.02, true);
+      dv.setFloat32(o + 20, 0.02, true);
+      dv.setUint8(o + 24, 180);
+      dv.setUint8(o + 25, 160);
+      dv.setUint8(o + 26, 140);
+      dv.setUint8(o + 27, 230);
+      dv.setUint8(o + 28, 255);
+      dv.setUint8(o + 29, 128);
+      dv.setUint8(o + 30, 128);
+      dv.setUint8(o + 31, 128);
+    }
+    const scene = parseSplatBuffer(buf, 'large_350k.splat');
+    expect(scene.splats.count).toBe(count);
+    expect(scene.splats.colorSpace).toBe('srgb');
+    expect(scene.notices.some((n) => n.level === 'warning')).toBe(false);
   });
 
   it('parses optional greenfield .meta.json schema', () => {

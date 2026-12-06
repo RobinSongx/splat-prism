@@ -19,6 +19,24 @@ export interface GpuContext {
   supportsTimestampQuery: boolean;
   supportsShaderF16: boolean;
   adapterName: string;
+  maxStorageBufferBindingSize: number;
+  maxBufferSize: number;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 export async function initWebGPU(canvas: HTMLCanvasElement): Promise<GpuContext> {
@@ -26,7 +44,11 @@ export async function initWebGPU(canvas: HTMLCanvasElement): Promise<GpuContext>
     throw new Error('当前浏览器不支持 WebGPU（navigator.gpu 不可用）。请使用最新版 Chrome / Edge 或开启 WebGPU 的 Safari。');
   }
 
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  const adapter = await withTimeout(
+    navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }),
+    12000,
+    'WebGPU 适配器请求超时（浏览器 GPU 进程无响应，请关闭旧标签页或重启浏览器后重试）。',
+  );
   if (!adapter) {
     throw new Error('未找到可用的 WebGPU 图形适配器，请检查浏览器硬件加速设置。');
   }
@@ -41,16 +63,23 @@ export async function initWebGPU(canvas: HTMLCanvasElement): Promise<GpuContext>
     requiredFeatures.push('shader-f16');
   }
 
-  const device = await adapter.requestDevice({
-    requiredFeatures,
-    requiredLimits: {
-      maxStorageBufferBindingSize: Math.min(
-        adapter.limits.maxStorageBufferBindingSize,
-        256 * 1024 * 1024,
-      ),
-      maxBufferSize: Math.min(adapter.limits.maxBufferSize, 256 * 1024 * 1024),
-    },
-  });
+  const targetStorageLimit = Math.min(
+    adapter.limits.maxStorageBufferBindingSize,
+    1024 * 1024 * 1024,
+  );
+  const targetBufferLimit = Math.min(adapter.limits.maxBufferSize, 1024 * 1024 * 1024);
+
+  const device = await withTimeout(
+    adapter.requestDevice({
+      requiredFeatures,
+      requiredLimits: {
+        maxStorageBufferBindingSize: targetStorageLimit,
+        maxBufferSize: targetBufferLimit,
+      },
+    }),
+    12000,
+    'WebGPU 设备初始化超时（浏览器 GPU 进程资源未释放，请刷新或重开页面）。',
+  );
 
   const capturedErrors: string[] = [];
   (window as unknown as { __WEBGPU_ERRORS__?: string[] }).__WEBGPU_ERRORS__ = capturedErrors;
@@ -87,6 +116,8 @@ export async function initWebGPU(canvas: HTMLCanvasElement): Promise<GpuContext>
     supportsTimestampQuery,
     supportsShaderF16,
     adapterName,
+    maxStorageBufferBindingSize: device.limits.maxStorageBufferBindingSize,
+    maxBufferSize: device.limits.maxBufferSize,
   };
 }
 

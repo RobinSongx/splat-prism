@@ -12,6 +12,158 @@ export const CAMERA_UNIFORM_BYTES = 320;
 export const SEMANTIC_STATE_STRIDE_BYTES = 48;
 export const SLICE_UNIFORM_BYTES = 96;
 export const LIGHTING_UNIFORM_BYTES = 288;
+export const SPLAT_RAW_STRIDE_BYTES = 32;
+export const PROJECTED_SPLAT_STRIDE_BYTES = 32;
+
+const _f32Scratch = new Float32Array(1);
+const _u32Scratch = new Uint32Array(_f32Scratch.buffer);
+
+/**
+ * Encodes a JS number to IEEE-754 binary16 (uint16) matching WGSL `unpack2x16float`.
+ * Clamps finite overflows to ±65504 and maps NaN to 0 so shaders never propagate NaN.
+ */
+export function encodeFloat16(value: number): number {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const clamped = Math.max(-65504, Math.min(65504, value));
+  _f32Scratch[0] = clamped;
+  const bits = _u32Scratch[0];
+  const sign = (bits >>> 16) & 0x8000;
+  let exp = ((bits >>> 23) & 0xff) - 112; // 127 - 15
+  let mant = bits & 0x7fffff;
+
+  if (exp <= 0) {
+    if (exp < -10) return sign;
+    mant = (mant | 0x800000) >>> (1 - exp);
+    if ((mant & 0x1000) !== 0) mant += 0x2000;
+    return sign | (mant >>> 13);
+  }
+  if (exp >= 31) {
+    return sign | 0x7bff;
+  }
+  // Round-to-nearest-even
+  if ((mant & 0x1000) !== 0 && ((mant & 0x2fff) !== 0 || (mant & 0x2000) !== 0)) {
+    mant += 0x2000;
+    if ((mant & 0x800000) !== 0) {
+      mant = 0;
+      exp += 1;
+      if (exp >= 31) return sign | 0x7bff;
+    }
+  }
+  return sign | (exp << 10) | (mant >>> 13);
+}
+
+export function packHalf2x16(a: number, b: number): number {
+  return (encodeFloat16(a) | (encodeFloat16(b) << 16)) >>> 0;
+}
+
+export function packSnorm4x8(x: number, y: number, z: number, w: number): number {
+  const bx = Math.max(-127, Math.min(127, Math.round(x * 127))) & 0xff;
+  const by = Math.max(-127, Math.min(127, Math.round(y * 127))) & 0xff;
+  const bz = Math.max(-127, Math.min(127, Math.round(z * 127))) & 0xff;
+  const bw = Math.max(-127, Math.min(127, Math.round(w * 127))) & 0xff;
+  return (bx | (by << 8) | (bz << 16) | (bw << 24)) >>> 0;
+}
+
+/** Number of u32 words (2 x f16 each) per splat for higher-order SH coefficients. */
+export function shRestWordsPerSplat(shDegree: 0 | 1 | 2 | 3): number {
+  if (shDegree === 3) return 23; // 45 coeffs -> 23 u32 (92 bytes/splat)
+  if (shDegree === 2) return 12; // 24 coeffs -> 12 u32 (48 bytes/splat)
+  if (shDegree === 1) return 5;  // 9 coeffs  -> 5 u32  (20 bytes/splat)
+  return 0;
+}
+
+/**
+ * Computes maximum splat count safely supported by WebGPU storage/buffer limits
+ * using 32-byte packed SplatRaw + ProjectedSplat and f16-packed SH rest buffers.
+ */
+export function computeHardwareMaxSplats(
+  maxStorageBufferBindingSize: number,
+  maxBufferSize: number,
+  shDegree: 0 | 1 | 2 | 3,
+): number {
+  const limit = Math.min(maxStorageBufferBindingSize, maxBufferSize);
+  const shBytesPerSplat = shRestWordsPerSplat(shDegree) * 4;
+  const maxBytesPerSplat = Math.max(SPLAT_RAW_STRIDE_BYTES, PROJECTED_SPLAT_STRIDE_BYTES, shBytesPerSplat);
+  // Leave small headroom below exact hardware limit and stay within 1D dispatchWorkgroups (65535 * 256)
+  return Math.min(16_000_000, Math.floor((limit * 0.96) / maxBytesPerSplat));
+}
+
+/**
+ * Packs a slice [start, start + count) of SplatArrays into compact 32-byte/splat GPU storage records:
+ *   w0..w2: f32 pos.xyz
+ *   w3:     pack4x8snorm(rot.xyzw)
+ *   w4:     pack2x16float(scale.x, scale.y)
+ *   w5:     pack2x16float(scale.z, opacity)
+ *   w6:     pack2x16float(sh0.r, sh0.g)
+ *   w7:     f16(sh0.b) | (semanticId << 16)
+ */
+export function packSplatRawRange(
+  positions: Float32Array,
+  scales: Float32Array,
+  rotations: Float32Array,
+  opacities: Float32Array,
+  sh0: Float32Array,
+  semanticIds: Uint32Array,
+  start: number,
+  count: number,
+  outU32: Uint32Array,
+): void {
+  const outF32 = new Float32Array(outU32.buffer, outU32.byteOffset, count * 8);
+  for (let i = 0; i < count; i++) {
+    const src = start + i;
+    const o = i * 8;
+    const p3 = src * 3;
+    const r4 = src * 4;
+
+    outF32[o + 0] = positions[p3 + 0];
+    outF32[o + 1] = positions[p3 + 1];
+    outF32[o + 2] = positions[p3 + 2];
+    outU32[o + 3] = packSnorm4x8(
+      rotations[r4 + 0],
+      rotations[r4 + 1],
+      rotations[r4 + 2],
+      rotations[r4 + 3],
+    );
+    outU32[o + 4] = packHalf2x16(scales[p3 + 0], scales[p3 + 1]);
+    outU32[o + 5] = packHalf2x16(scales[p3 + 2], opacities[src]);
+    outU32[o + 6] = packHalf2x16(sh0[p3 + 0], sh0[p3 + 1]);
+    outU32[o + 7] = (encodeFloat16(sh0[p3 + 2]) | ((semanticIds[src] & 63) << 16)) >>> 0;
+  }
+}
+
+/**
+ * Converts channel-planar INRIA SH rest floats (R[0..K-1], G[0..K-1], B[0..K-1])
+ * into RGB-interleaved IEEE-754 float16 pairs packed into u32 words.
+ */
+export function packShRestInterleavedHalf(
+  shRest: Float32Array,
+  count: number,
+  shDegree: 0 | 1 | 2 | 3,
+): Uint32Array {
+  const wordsPerSplat = shRestWordsPerSplat(shDegree);
+  if (wordsPerSplat === 0 || count === 0) return new Uint32Array(1);
+  const restPerSplat = shDegree === 3 ? 45 : shDegree === 2 ? 24 : 9;
+  const perChan = restPerSplat / 3;
+  const out = new Uint32Array(count * wordsPerSplat);
+  const tmp = new Float32Array(wordsPerSplat * 2);
+
+  for (let i = 0; i < count; i++) {
+    const srcBase = i * restPerSplat;
+    for (let k = 0; k < perChan; k++) {
+      tmp[k * 3 + 0] = shRest[srcBase + k];
+      tmp[k * 3 + 1] = shRest[srcBase + perChan + k];
+      tmp[k * 3 + 2] = shRest[srcBase + 2 * perChan + k];
+    }
+    if (restPerSplat < tmp.length) {
+      tmp[restPerSplat] = 0;
+    }
+    const dstBase = i * wordsPerSplat;
+    for (let w = 0; w < wordsPerSplat; w++) {
+      out[dstBase + w] = packHalf2x16(tmp[w * 2], tmp[w * 2 + 1]);
+    }
+  }
+  return out;
+}
 
 export interface CameraUniformInput {
   view: Mat4;
@@ -26,6 +178,7 @@ export interface CameraUniformInput {
   splatCount: number;
   shDegree?: number;
   anyIsolated?: boolean;
+  isSrgbScene?: boolean;
   timeSec?: number;
   debugMode?: DebugViewMode;
   occlusionMode?: OcclusionMode;
@@ -96,11 +249,11 @@ export function packCameraUniform(input: CameraUniformInput): ArrayBuffer {
   f32[70] = input.far;
   f32[71] = input.shDegree ?? 0;
 
-  // offset 288 (float 72): focalCounts
+  // offset 288 (float 72): focalCounts (w bitfield: bit0 = anyIsolated, bit1 = isSrgbScene)
   f32[72] = input.focal[0];
   f32[73] = input.focal[1];
   f32[74] = input.splatCount;
-  f32[75] = input.anyIsolated ? 1.0 : 0.0;
+  f32[75] = (input.anyIsolated ? 1 : 0) | (input.isSrgbScene ? 2 : 0);
 
   // offset 304 (float 76): flagsTime
   f32[76] = input.timeSec ?? 0;

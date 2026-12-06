@@ -1,5 +1,5 @@
-// Pass 3A: 3DGS Compute Preprocess (Semantic filter/offset, Spatial Slicing, Frustum Cull,
-// 3D->2D EWA Covariance, SH Eval, 16-bit Depth Key Quantization, Indirect Draw Count)
+// Pass 3A: 3DGS Compute Preprocess (32-byte packed SplatRaw + f16 SH1-3 + 32-byte ProjectedSplat,
+// Mip-Splatting EWA opacity compensation, Frustum Cull, Spatial Slicing, 16-bit Depth Key)
 // Uses 7 total storage buffers (strictly <= WebGPU default maxStorageBuffersPerShaderStage = 8).
 
 struct CameraUniform {
@@ -13,11 +13,10 @@ struct CameraUniform {
   flagsTime: vec4<f32>,
 }
 
+// 32 bytes / splat (2x VRAM & bandwidth savings -> 2M splats = 64 MB)
 struct SplatRaw {
-  posSem: vec4<f32>,   // xyz = pos, w = bitcast<f32>(semanticId)
-  scaleOp: vec4<f32>,  // xyz = linear scale, w = opacity
-  rot: vec4<f32>,      // xyzw = unit quaternion
-  sh0: vec4<f32>,      // xyz = f_dc_0..2, w = 0
+  posRot: vec4<u32>,        // xyz = f32 pos, w = pack4x8snorm(rot.xyzw)
+  scaleOpShSem: vec4<u32>,  // x = f16(sx,sy), y = f16(sz,op), z = f16(sh0.rg), w = f16(sh0.b) | (semId << 16)
 }
 
 struct SemanticClassGpu {
@@ -35,11 +34,10 @@ struct SliceUniform {
   extra: vec4<u32>,
 }
 
+// 32 bytes / visible splat (full f32 NDC/depth precision + f16 axes/color/viewZ)
 struct ProjectedSplat {
-  centerDepth: vec4<f32>,  // xy = ndcCenter, z = viewZ, w = ndcZ
-  axesPx: vec4<f32>,       // xy = major axis (px), zw = minor axis (px)
-  color: vec4<f32>,        // rgb = linear color, a = opacity
-  info: vec4<f32>,         // x = bitcast<f32>(semanticId), y = sliceEdge, z = highlightGlow, w = 0
+  ndcAxis1: vec4<u32>,      // x = f32 ndc.x, y = f32 ndc.y, z = f32 ndc.z, w = f16(axis1.xy)
+  axis2ColMeta: vec4<u32>,  // x = f16(axis2.xy), y = f16(r,g), z = f16(b,a), w = f16(viewZ) | (sem<<16) | (hi<<22) | (slice<<24)
 }
 
 struct DrawIndirectArgs {
@@ -51,7 +49,7 @@ struct DrawIndirectArgs {
 
 @group(0) @binding(0) var<uniform> cam: CameraUniform;
 @group(0) @binding(1) var<storage, read> splatsRaw: array<SplatRaw>;
-@group(0) @binding(2) var<storage, read> splatShRest: array<f32>;
+@group(0) @binding(2) var<storage, read> splatShRest: array<u32>;
 @group(0) @binding(3) var<storage, read> semStates: array<SemanticClassGpu>;
 @group(0) @binding(4) var<uniform> slice: SliceUniform;
 
@@ -96,32 +94,42 @@ fn quatToMat3(q: vec4<f32>) -> mat3x3<f32> {
   );
 }
 
+fn loadShVec3(baseWord: u32, k: u32) -> vec3<f32> {
+  let elem = k * 3u;
+  let wIdx = baseWord + (elem >> 1u);
+  let p0 = unpack2x16float(splatShRest[wIdx]);
+  let p1 = unpack2x16float(splatShRest[wIdx + 1u]);
+  if ((elem & 1u) == 0u) {
+    return vec3<f32>(p0.x, p0.y, p1.x);
+  }
+  return vec3<f32>(p0.y, p1.x, p1.y);
+}
+
 fn evalShColor(idx: u32, sh0: vec3<f32>, dir: vec3<f32>, shDegree: u32) -> vec3<f32> {
   var c = sh0 * SH_C0 + vec3<f32>(0.5);
   if (shDegree == 0u) {
     return max(c, vec3<f32>(0.0));
   }
-  let restPerSplat = select(select(9u, 24u, shDegree == 2u), 45u, shDegree >= 3u);
-  let base = idx * restPerSplat;
-  let perChan = restPerSplat / 3u;
+  let wordsPerSplat = select(select(5u, 12u, shDegree == 2u), 23u, shDegree >= 3u);
+  let baseWord = idx * wordsPerSplat;
 
   let x = dir.x;
   let y = dir.y;
   let z = dir.z;
 
-  let sh1_0 = vec3<f32>(splatShRest[base + 0u], splatShRest[base + perChan + 0u], splatShRest[base + 2u * perChan + 0u]);
-  let sh1_1 = vec3<f32>(splatShRest[base + 1u], splatShRest[base + perChan + 1u], splatShRest[base + 2u * perChan + 1u]);
-  let sh1_2 = vec3<f32>(splatShRest[base + 2u], splatShRest[base + perChan + 2u], splatShRest[base + 2u * perChan + 2u]);
+  let sh1_0 = loadShVec3(baseWord, 0u);
+  let sh1_1 = loadShVec3(baseWord, 1u);
+  let sh1_2 = loadShVec3(baseWord, 2u);
   c = c - SH_C1 * y * sh1_0 + SH_C1 * z * sh1_1 - SH_C1 * x * sh1_2;
 
   if (shDegree >= 2u) {
     let xx = x * x; let yy = y * y; let zz = z * z;
     let xy = x * y; let yz = y * z; let xz = x * z;
-    let sh2_0 = vec3<f32>(splatShRest[base + 3u], splatShRest[base + perChan + 3u], splatShRest[base + 2u * perChan + 3u]);
-    let sh2_1 = vec3<f32>(splatShRest[base + 4u], splatShRest[base + perChan + 4u], splatShRest[base + 2u * perChan + 4u]);
-    let sh2_2 = vec3<f32>(splatShRest[base + 5u], splatShRest[base + perChan + 5u], splatShRest[base + 2u * perChan + 5u]);
-    let sh2_3 = vec3<f32>(splatShRest[base + 6u], splatShRest[base + perChan + 6u], splatShRest[base + 2u * perChan + 6u]);
-    let sh2_4 = vec3<f32>(splatShRest[base + 7u], splatShRest[base + perChan + 7u], splatShRest[base + 2u * perChan + 7u]);
+    let sh2_0 = loadShVec3(baseWord, 3u);
+    let sh2_1 = loadShVec3(baseWord, 4u);
+    let sh2_2 = loadShVec3(baseWord, 5u);
+    let sh2_3 = loadShVec3(baseWord, 6u);
+    let sh2_4 = loadShVec3(baseWord, 7u);
     c = c +
       SH_C2_0 * xy * sh2_0 +
       SH_C2_1 * yz * sh2_1 +
@@ -130,13 +138,13 @@ fn evalShColor(idx: u32, sh0: vec3<f32>, dir: vec3<f32>, shDegree: u32) -> vec3<
       SH_C2_4 * (xx - yy) * sh2_4;
 
     if (shDegree >= 3u) {
-      let sh3_0 = vec3<f32>(splatShRest[base + 8u], splatShRest[base + perChan + 8u], splatShRest[base + 2u * perChan + 8u]);
-      let sh3_1 = vec3<f32>(splatShRest[base + 9u], splatShRest[base + perChan + 9u], splatShRest[base + 2u * perChan + 9u]);
-      let sh3_2 = vec3<f32>(splatShRest[base + 10u], splatShRest[base + perChan + 10u], splatShRest[base + 2u * perChan + 10u]);
-      let sh3_3 = vec3<f32>(splatShRest[base + 11u], splatShRest[base + perChan + 11u], splatShRest[base + 2u * perChan + 11u]);
-      let sh3_4 = vec3<f32>(splatShRest[base + 12u], splatShRest[base + perChan + 12u], splatShRest[base + 2u * perChan + 12u]);
-      let sh3_5 = vec3<f32>(splatShRest[base + 13u], splatShRest[base + perChan + 13u], splatShRest[base + 2u * perChan + 13u]);
-      let sh3_6 = vec3<f32>(splatShRest[base + 14u], splatShRest[base + perChan + 14u], splatShRest[base + 2u * perChan + 14u]);
+      let sh3_0 = loadShVec3(baseWord, 8u);
+      let sh3_1 = loadShVec3(baseWord, 9u);
+      let sh3_2 = loadShVec3(baseWord, 10u);
+      let sh3_3 = loadShVec3(baseWord, 11u);
+      let sh3_4 = loadShVec3(baseWord, 12u);
+      let sh3_5 = loadShVec3(baseWord, 13u);
+      let sh3_6 = loadShVec3(baseWord, 14u);
       c = c +
         SH_C3_0 * y * (3.0 * xx - yy) * sh3_0 +
         SH_C3_1 * xy * z * sh3_1 +
@@ -167,7 +175,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let raw = splatsRaw[idx];
-  let semId = min(bitcast<u32>(raw.posSem.w), 63u);
+  let semId = min((raw.scaleOpShSem.w >> 16u) & 63u, 63u);
   let sem = semStates[semId];
   let flags = sem.info.x;
 
@@ -175,12 +183,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (!isVisible) {
     return;
   }
-  let anyIsolated = cam.focalCounts.w > 0.5;
+  let sceneFlags = u32(cam.focalCounts.w + 0.5);
+  let anyIsolated = (sceneFlags & 1u) != 0u;
+  let isSrgbScene = (sceneFlags & 2u) != 0u;
   if (anyIsolated && ((flags & 4u) == 0u)) {
     return;
   }
 
-  let worldPos = raw.posSem.xyz + sem.offset.xyz;
+  let rawPos = vec3<f32>(
+    bitcast<f32>(raw.posRot.x),
+    bitcast<f32>(raw.posRot.y),
+    bitcast<f32>(raw.posRot.z),
+  );
+  let worldPos = rawPos + sem.offset.xyz;
 
   // Spatial slicing (real 3DGS layer only; respects per-class cutExempt flag & targetSemanticMask)
   var sliceEdge: f32 = 0.0;
@@ -219,21 +234,25 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
   let ndc = clip.xyz / clip.w;
-  if (abs(ndc.x) > 1.35 || abs(ndc.y) > 1.35 || ndc.z < 0.0 || ndc.z > 1.0) {
+  if (abs(ndc.x) > 1.32 || abs(ndc.y) > 1.32 || ndc.z < 0.0 || ndc.z > 1.0) {
     return;
   }
 
-  let scaleOp = raw.scaleOp;
-  let opacity = scaleOp.w;
+  let scXY = unpack2x16float(raw.scaleOpShSem.x);
+  let scZOp = unpack2x16float(raw.scaleOpShSem.y);
+  let opacity = scZOp.y;
   if (opacity < 0.01) {
     return;
   }
 
-  let rotM = quatToMat3(raw.rot);
+  let rawRot = unpack4x8snorm(raw.posRot.w);
+  let rotLen2 = dot(rawRot, rawRot);
+  let qNorm = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), rawRot * inverseSqrt(rotLen2), rotLen2 > 1e-6);
+  let rotM = quatToMat3(qNorm);
   let M = mat3x3<f32>(
-    rotM[0] * scaleOp.x,
-    rotM[1] * scaleOp.y,
-    rotM[2] * scaleOp.z
+    rotM[0] * scXY.x,
+    rotM[1] * scXY.y,
+    rotM[2] * scZOp.x
   );
 
   let fx = cam.focalCounts.x;
@@ -262,22 +281,34 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vRow0 = Mt * tRow0;
   let vRow1 = Mt * tRow1;
 
-  let covXX = dot(vRow0, vRow0) + 0.3;
+  // Tight EWA anti-aliasing filter (0.2 px^2) + Mip-Splatting opacity compensation
+  // Eliminates fuzzy halos on high-density 1M-2M+ scans while keeping thin geometry sharp.
+  let covXX0 = dot(vRow0, vRow0);
   let covXY = dot(vRow0, vRow1);
-  let covYY = dot(vRow1, vRow1) + 0.3;
+  let covYY0 = dot(vRow1, vRow1);
+  let detOrig = max(covXX0 * covYY0 - covXY * covXY, 0.0);
 
+  let ewaFilter = 0.2;
+  let covXX = covXX0 + ewaFilter;
+  let covYY = covYY0 + ewaFilter;
   let det = covXX * covYY - covXY * covXY;
   if (det <= 1e-6) {
     return;
   }
 
+  let mipComp = clamp(sqrt(max(detOrig, 1e-6) / det), 0.15, 1.0);
+  let effOpacity = opacity * mipComp;
+  if (effOpacity < 0.008) {
+    return;
+  }
+
   let mid = 0.5 * (covXX + covYY);
   let diff = 0.5 * (covXX - covYY);
-  let rad = sqrt(max(0.01, diff * diff + covXY * covXY));
-  let lambda1 = max(0.1, mid + rad);
-  let lambda2 = max(0.1, mid - rad);
+  let rad = sqrt(max(0.0, diff * diff + covXY * covXY));
+  let lambda1 = max(0.08, mid + rad);
+  let lambda2 = max(0.08, mid - rad);
 
-  // Exact principal eigenvector of 2D covariance for tight oriented ellipse quad (~4x less overdraw)
+  // Exact principal eigenvector of 2D covariance for tight oriented ellipse quad
   var eigRaw: vec2<f32>;
   if (covXX >= covYY) {
     eigRaw = vec2<f32>(lambda1 - covYY, covXY);
@@ -287,32 +318,56 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let e1 = select(vec2<f32>(1.0, 0.0), normalize(eigRaw), dot(eigRaw, eigRaw) > 1e-8);
   let e2 = vec2<f32>(-e1.y, e1.x);
 
-  let maxDim = max(vpW, vpH) * 0.32;
+  let maxDim = max(vpW, vpH) * 0.30;
   let sigmaScale = 2.65;
   let r1 = min(sigmaScale * sqrt(lambda1), maxDim);
   let r2 = min(sigmaScale * sqrt(lambda2), maxDim);
-  if (r1 < 0.5) {
+  if (r1 < 0.45) {
     return;
   }
   let axis1 = e1 * r1;
   let axis2 = e2 * r2;
 
+  let shRG = unpack2x16float(raw.scaleOpShSem.z);
+  let shB = unpack2x16float(raw.scaleOpShSem.w & 0xffffu).x;
+  let sh0 = vec3<f32>(shRG.x, shRG.y, shB);
+
   let viewDir = normalize(worldPos - cam.cameraPosNear.xyz);
-  var rgb = evalShColor(idx, raw.sh0.xyz, viewDir, u32(cam.viewportFar.w + 0.5));
+  var rgb = evalShColor(idx, sh0, viewDir, u32(cam.viewportFar.w + 0.5));
+
+  // External INRIA/Polycam/Postshot .ply/.splat SH coefficients live in sRGB space;
+  // decode to physical linear light here so blending & L2 SH light probe stay accurate.
+  if (isSrgbScene) {
+    rgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+  }
+
   if (sem.tint.w > 0.001) {
     rgb = mix(rgb, sem.tint.xyz, sem.tint.w);
   }
-  let highlighted = select(0.0, 1.0, (flags & 2u) != 0u);
-  if (highlighted > 0.5) {
-    rgb = rgb + sem.tint.xyz * 0.38;
+  let hiBit = select(0u, 1u, (flags & 2u) != 0u);
+  if (hiBit != 0u) {
+    // Crisp high-contrast selection lift (preserves texture details without foggy white washout)
+    rgb = rgb * 1.15 + sem.tint.xyz * 0.07;
   }
 
   let outSlot = atomicAdd(&drawArgs.instanceCount, 1u);
+  let viewZHalf = pack2x16float(vec2<f32>(viewZ, 0.0)) & 0xffffu;
+  let sliceU8 = u32(clamp(round(sliceEdge * 255.0), 0.0, 255.0));
+  let metaWord = viewZHalf | (semId << 16u) | (hiBit << 22u) | (sliceU8 << 24u);
+
   projected[outSlot] = ProjectedSplat(
-    vec4<f32>(ndc.x, ndc.y, viewZ, ndc.z),
-    vec4<f32>(axis1.x, axis1.y, axis2.x, axis2.y),
-    vec4<f32>(rgb, opacity),
-    vec4<f32>(bitcast<f32>(semId), sliceEdge, highlighted, 0.0)
+    vec4<u32>(
+      bitcast<u32>(ndc.x),
+      bitcast<u32>(ndc.y),
+      bitcast<u32>(ndc.z),
+      pack2x16float(axis1),
+    ),
+    vec4<u32>(
+      pack2x16float(axis2),
+      pack2x16float(rgb.rg),
+      pack2x16float(vec2<f32>(rgb.b, effOpacity)),
+      metaWord,
+    ),
   );
   sortKeys[outSlot] = quantizeDepthKey16(viewZ, near, far);
   sortVals[outSlot] = outSlot;

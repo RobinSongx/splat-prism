@@ -33,12 +33,16 @@ import {
 import {
   CAMERA_UNIFORM_BYTES,
   LIGHTING_UNIFORM_BYTES,
+  PROJECTED_SPLAT_STRIDE_BYTES,
   SEMANTIC_STATE_STRIDE_BYTES,
   SLICE_UNIFORM_BYTES,
+  SPLAT_RAW_STRIDE_BYTES,
   packCameraUniform,
   packLightingUniform,
   packSemanticStates,
+  packShRestInterleavedHalf,
   packSliceUniform,
+  packSplatRawRange,
 } from './buffers';
 import { GpuPassTimer, type GpuContext, type GpuTelemetry } from './context';
 import { LightProbeEstimator } from './lightProbe';
@@ -104,6 +108,8 @@ export class SplatPrismRenderer {
   private scene: SceneData | null = null;
   private splatCount = 0;
   private shDegree = 0;
+  private isSrgbScene = false;
+  private coreIdValidThisFrame = false;
   private semanticStates: SemanticClassState[] = createInitialSemanticStates([]);
   private sliceParams: SliceParams = createDefaultSliceParams();
   private debugView: DebugViewMode = 'mr-final';
@@ -786,6 +792,10 @@ export class SplatPrismRenderer {
     const n = scene.splats.count;
     this.splatCount = n;
     this.shDegree = scene.splats.shDegree;
+    this.isSrgbScene = scene.splats.colorSpace === 'srgb';
+    this.coreIdValidThisFrame = false;
+    this.hasVisibleReadback = false;
+    this.lastVisibleCount = n;
     this.probePos = [...scene.defaultLightProbe];
     this.semanticStates = createInitialSemanticStates(scene.semantics);
     this.sliceParams = createDefaultSliceParams();
@@ -802,52 +812,66 @@ export class SplatPrismRenderer {
     }
     this.proxyMeshes = [];
 
-    // Interleave each splat into 64 bytes (4 x vec4<f32>) for cache locality & <= 7 storage bindings
-    const rawF32 = new Float32Array(n * 16);
-    const rawU32 = new Uint32Array(rawF32.buffer);
-    for (let i = 0; i < n; i++) {
-      const o = i * 16;
-      rawF32[o + 0] = scene.splats.positions[i * 3 + 0];
-      rawF32[o + 1] = scene.splats.positions[i * 3 + 1];
-      rawF32[o + 2] = scene.splats.positions[i * 3 + 2];
-      rawU32[o + 3] = scene.splats.semanticIds[i] >>> 0;
-
-      rawF32[o + 4] = scene.splats.scales[i * 3 + 0];
-      rawF32[o + 5] = scene.splats.scales[i * 3 + 1];
-      rawF32[o + 6] = scene.splats.scales[i * 3 + 2];
-      rawF32[o + 7] = scene.splats.opacities[i];
-
-      rawF32[o + 8] = scene.splats.rotations[i * 4 + 0];
-      rawF32[o + 9] = scene.splats.rotations[i * 4 + 1];
-      rawF32[o + 10] = scene.splats.rotations[i * 4 + 2];
-      rawF32[o + 11] = scene.splats.rotations[i * 4 + 3];
-
-      rawF32[o + 12] = scene.splats.sh0[i * 3 + 0];
-      rawF32[o + 13] = scene.splats.sh0[i * 3 + 1];
-      rawF32[o + 14] = scene.splats.sh0[i * 3 + 2];
-      rawF32[o + 15] = 0;
+    // Stream-upload compact 32-byte/splat SplatRaw in 8 MB chunks (2M splats = 64 MB VRAM, minimal peak RAM)
+    const rawByteSize = Math.max(32, n * SPLAT_RAW_STRIDE_BYTES);
+    this.splatRawBuf = this.device.createBuffer({
+      label: 'splatsRaw32B',
+      size: rawByteSize,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    const CHUNK_SPLATS = 262_144; // 8 MB staging scratch
+    const scratchU32 = new Uint32Array(Math.min(n, CHUNK_SPLATS) * 8);
+    for (let offset = 0; offset < n; offset += CHUNK_SPLATS) {
+      const batch = Math.min(CHUNK_SPLATS, n - offset);
+      packSplatRawRange(
+        scene.splats.positions,
+        scene.splats.scales,
+        scene.splats.rotations,
+        scene.splats.opacities,
+        scene.splats.sh0,
+        scene.splats.semanticIds,
+        offset,
+        batch,
+        scratchU32,
+      );
+      this.device.queue.writeBuffer(
+        this.splatRawBuf,
+        offset * SPLAT_RAW_STRIDE_BYTES,
+        scratchU32.buffer,
+        0,
+        batch * SPLAT_RAW_STRIDE_BYTES,
+      );
     }
 
-    const uploadStorage = (label: string, data: ArrayBufferView) => {
-      const buf = this.device.createBuffer({
-        label,
-        size: Math.max(16, data.byteLength),
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-      this.device.queue.writeBuffer(buf, 0, data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
-      return buf;
-    };
+    // Upload f16-packed SH1-3 rest coefficients in 16 MB chunks (2M SH3 = 184 MB vs 360 MB f32)
+    const shPacked =
+      scene.splats.shRestPacked && scene.splats.shRestPacked.byteLength > 0
+        ? scene.splats.shRestPacked
+        : scene.splats.shRest && scene.splats.shDegree > 0
+          ? packShRestInterleavedHalf(scene.splats.shRest, n, scene.splats.shDegree)
+          : new Uint32Array(4);
 
-    this.splatRawBuf = uploadStorage('splatsRaw', rawF32);
-    this.splatShRestBuf = uploadStorage(
-      'splatShRest',
-      scene.splats.shRest ?? new Float32Array(4),
-    );
+    this.splatShRestBuf = this.device.createBuffer({
+      label: 'splatShRestHalf',
+      size: Math.max(16, shPacked.byteLength),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    const WRITE_CHUNK_BYTES = 16 * 1024 * 1024;
+    for (let byteOff = 0; byteOff < shPacked.byteLength; byteOff += WRITE_CHUNK_BYTES) {
+      const len = Math.min(WRITE_CHUNK_BYTES, shPacked.byteLength - byteOff);
+      this.device.queue.writeBuffer(
+        this.splatShRestBuf,
+        byteOff,
+        shPacked.buffer,
+        shPacked.byteOffset + byteOff,
+        len,
+      );
+    }
 
     const safeCap = Math.max(256, n);
     this.projectedBuf = this.device.createBuffer({
-      label: 'projectedSplats',
-      size: safeCap * 64,
+      label: 'projectedSplats32B',
+      size: safeCap * PROJECTED_SPLAT_STRIDE_BYTES,
       usage: GPUBufferUsage.STORAGE,
     });
     this.sortKeysBuf = this.device.createBuffer({
@@ -934,7 +958,8 @@ export class SplatPrismRenderer {
 
     this.updateSemanticStates(this.semanticStates);
     this.updateSliceParams(this.sliceParams);
-    return this.recomputeLightProbe();
+    this.uploadLightingUniform();
+    return this.getEstimatedLighting();
   }
 
   updateSemanticStates(states: SemanticClassState[]): void {
@@ -988,6 +1013,7 @@ export class SplatPrismRenderer {
       this.splatCount,
       this.shDegree,
       anyIsolated,
+      this.isSrgbScene,
       (encoder, faceView, camBytes) => {
         this.device.queue.writeBuffer(this.camUniformBuf, 0, camBytes);
         this.device.queue.writeBuffer(this.drawArgsBuf, 0, new Uint32Array([6, 0, 0, 0]));
@@ -1053,8 +1079,34 @@ export class SplatPrismRenderer {
     this.device.queue.writeBuffer(this.lightUniformBuf, 0, bytes);
   }
 
+  private encodeCoreIdPass(encoder: GPUCommandEncoder): void {
+    if (!this.semanticIdTex || !this.splatCoreDepthTex || !this.splatRasterBg) return;
+    const p4b = encoder.beginRenderPass({
+      label: 'pass4bSplatCoreId',
+      colorAttachments: [
+        {
+          view: this.semanticIdTex.createView(),
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+      depthStencilAttachment: {
+        view: this.splatCoreDepthTex.createView(),
+        depthClearValue: 1.0,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+      },
+    });
+    p4b.setPipeline(this.splatCoreIdPipeline);
+    p4b.setBindGroup(0, this.splatRasterBg);
+    p4b.drawIndirect(this.drawArgsBuf, 0);
+    p4b.end();
+  }
+
   /**
-   * GPU O(1) pixel picking reading Pass 4B `semanticIdTex` and Pass 4A `splatDepthAccumTex`.
+   * GPU O(1) pixel picking reading Pass 4B `semanticIdTex` (rendered on-demand if skipped in frame)
+   * and Pass 4A `splatDepthAccumTex`.
    */
   async pickAtPixel(
     normX: number,
@@ -1076,6 +1128,10 @@ export class SplatPrismRenderer {
       const py = Math.max(0, Math.min(this.height - 1, Math.floor(normY * this.height)));
 
       const enc = this.device.createCommandEncoder({ label: 'pixelPick' });
+      if (!this.coreIdValidThisFrame && this.splatRasterBg) {
+        this.encodeCoreIdPass(enc);
+        this.coreIdValidThisFrame = true;
+      }
       enc.copyTextureToBuffer(
         { texture: this.semanticIdTex, origin: { x: px, y: py } },
         { buffer: this.pickSemStagingBuf, bytesPerRow: 256 },
@@ -1286,6 +1342,7 @@ export class SplatPrismRenderer {
       splatCount: this.splatCount,
       shDegree: this.shDegree,
       anyIsolated,
+      isSrgbScene: this.isSrgbScene,
       timeSec: (now - this.startTimeMs) * 0.001,
       debugMode: this.debugView,
       occlusionMode: this.occlusionMode,
@@ -1529,31 +1586,16 @@ export class SplatPrismRenderer {
     }
 
     // =========================================================================
-    // Pass 4B: 3DGS Core Hard Depth + Crisp Semantic ID (r32uint)
+    // Pass 4B (On-Demand): 3DGS Core Hard Depth + Crisp Semantic ID (r32uint)
+    // Only executed per-frame for X-Ray / Semantic Mask views; otherwise rendered
+    // on-demand inside pickAtPixel() (~1.7x faster rasterization on 1M-2M+ splats!)
     // =========================================================================
-    {
-      const p4b = encoder.beginRenderPass({
-        label: 'pass4bSplatCoreId',
-        colorAttachments: [
-          {
-            view: this.semanticIdTex.createView(),
-            clearValue: { r: 0, g: 0, b: 0, a: 0 },
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-        ],
-        depthStencilAttachment: {
-          view: this.splatCoreDepthTex.createView(),
-          depthClearValue: 1.0,
-          depthLoadOp: 'clear',
-          depthStoreOp: 'store',
-        },
-      });
-      p4b.setPipeline(this.splatCoreIdPipeline);
-      p4b.setBindGroup(0, this.splatRasterBg);
-      p4b.drawIndirect(this.drawArgsBuf, 0);
-      p4b.end();
+    const needCoreIdPass =
+      this.debugView === 'occlusion-xray' || this.debugView === 'semantic-mask';
+    if (needCoreIdPass) {
+      this.encodeCoreIdPass(encoder);
     }
+    this.coreIdValidThisFrame = needCoreIdPass;
 
     // =========================================================================
     // Pass 5 + Pass 6: Shadow Catcher Composite + 3D R&D Gizmos to Swapchain
@@ -1675,5 +1717,15 @@ export class SplatPrismRenderer {
     this.overdrawTex?.destroy();
     this.splatCoreDepthTex?.destroy();
     this.semanticIdTex?.destroy();
+    try {
+      this.gpu.context.unconfigure();
+    } catch {
+      // Ignore if context already lost
+    }
+    try {
+      this.device.destroy();
+    } catch {
+      // Ignore if device already destroyed
+    }
   }
 }

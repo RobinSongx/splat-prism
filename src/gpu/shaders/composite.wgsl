@@ -81,6 +81,23 @@ fn acesToneMap(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Photo-faithful shoulder rolloff for real-world sRGB 3DGS scans:
+// preserves exact [0, 0.85] photographic contrast while smoothly rolling off >1.0 HDR PBR highlights.
+fn photoToneMap(x: vec3<f32>) -> vec3<f32> {
+  let c = max(x, vec3<f32>(0.0));
+  let knee = vec3<f32>(0.85);
+  let over = max(c - knee, vec3<f32>(0.0));
+  let rolled = knee + (vec3<f32>(0.15) * over) / (over + vec3<f32>(0.15));
+  return clamp(select(c, rolled, c > knee), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn toneMapScene(x: vec3<f32>, isSrgbScene: bool) -> vec3<f32> {
+  if (isSrgbScene) {
+    return photoToneMap(x);
+  }
+  return acesToneMap(x);
+}
+
 fn linearToSrgb(c: vec3<f32>) -> vec3<f32> {
   return pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
 }
@@ -191,6 +208,7 @@ fn fsComposite(in: VsOut) -> @location(0) vec4<f32> {
   let debugMode = u32(cam.flagsTime.y + 0.5);
   let occlusionMode = u32(cam.flagsTime.z + 0.5);
   let depthVisMax = max(0.5, cam.flagsTime.w);
+  let isSrgbScene = (u32(cam.focalCounts.w + 0.5) & 2u) != 0u;
 
   let hasSplat = depthMeta.a > 0.04;
   let expectedViewZ = depthMeta.r / max(depthMeta.a, 1e-4);
@@ -279,7 +297,7 @@ fn fsComposite(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   // Modes 0 (MR Final), 3 (Env Collision Mesh + Pass 6 overlay), 5 (Lighting Probe + Pass 6 SH sphere)
-  var mapped = acesToneMap(finalLinear);
+  var mapped = toneMapScene(finalLinear, isSrgbScene);
   if (debugMode == 5u) {
     let strip = sampleCubemapStrip(in.uv);
     if (strip.a > 0.5) {

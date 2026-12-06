@@ -2,13 +2,22 @@ import { describe, expect, it } from 'vitest';
 import {
   CAMERA_UNIFORM_BYTES,
   LIGHTING_UNIFORM_BYTES,
+  PROJECTED_SPLAT_STRIDE_BYTES,
   SEMANTIC_STATE_STRIDE_BYTES,
   SLICE_UNIFORM_BYTES,
+  SPLAT_RAW_STRIDE_BYTES,
+  computeHardwareMaxSplats,
+  encodeFloat16,
   packCameraUniform,
+  packHalf2x16,
   packLightingUniform,
   packSemanticStates,
+  packShRestInterleavedHalf,
   packSliceUniform,
+  packSnorm4x8,
+  packSplatRawRange,
   quantizeDepthKey16,
+  shRestWordsPerSplat,
 } from '../src/gpu/buffers';
 import { createNeutralDefaultLighting } from '../src/math/sh';
 import { mat4Identity } from '../src/math/vec';
@@ -91,5 +100,55 @@ describe('16-byte aligned WGSL buffer packers and depth quantization', () => {
 
     const lightBuf = packLightingUniform(createNeutralDefaultLighting(), mat4Identity(), true, [0, 0.25, 0]);
     expect(lightBuf.byteLength).toBe(LIGHTING_UNIFORM_BYTES);
+  });
+
+  it('packs 32-byte SplatRaw and f16 SH3 rest buffers supporting 2M-3M+ splats within WebGPU limits', () => {
+    expect(SPLAT_RAW_STRIDE_BYTES).toBe(32);
+    expect(PROJECTED_SPLAT_STRIDE_BYTES).toBe(32);
+    expect(shRestWordsPerSplat(0)).toBe(0);
+    expect(shRestWordsPerSplat(1)).toBe(5);
+    expect(shRestWordsPerSplat(2)).toBe(12);
+    expect(shRestWordsPerSplat(3)).toBe(23);
+
+    // 256 MB GPU limit supports > 2.6M SH3 splats; 1 GB GPU limit supports > 10M SH3 splats!
+    expect(computeHardwareMaxSplats(256 * 1024 * 1024, 256 * 1024 * 1024, 3)).toBeGreaterThan(2_600_000);
+    expect(computeHardwareMaxSplats(1024 * 1024 * 1024, 1024 * 1024 * 1024, 3)).toBeGreaterThan(10_000_000);
+    // Even strict 128 MB minimum WebGPU spec supports > 3.8M SH0 splats
+    expect(computeHardwareMaxSplats(128 * 1024 * 1024, 128 * 1024 * 1024, 0)).toBeGreaterThan(3_800_000);
+
+    // Verify float16 + snorm4x8 round-trip accuracy
+    expect(encodeFloat16(0)).toBe(0);
+    expect(encodeFloat16(1.0)).toBe(0x3c00);
+    expect(encodeFloat16(-2.0)).toBe(0xc000);
+    expect(encodeFloat16(NaN)).toBe(0);
+    expect(packHalf2x16(1.0, -2.0)).toBe(0xc0003c00);
+    expect(packSnorm4x8(0, 0, 0, 1)).toBe(0x7f000000);
+
+    // Verify 32-byte SplatRaw packing & SH3 interleaved half packing
+    const outU32 = new Uint32Array(8);
+    packSplatRawRange(
+      new Float32Array([1.25, -0.5, 2.0]),
+      new Float32Array([0.02, 0.03, 0.01]),
+      new Float32Array([0, 0, 0, 1]),
+      new Float32Array([0.9]),
+      new Float32Array([0.5, -0.25, 0.75]),
+      new Uint32Array([5]),
+      0,
+      1,
+      outU32,
+    );
+    const outF32 = new Float32Array(outU32.buffer);
+    expect(outF32[0]).toBeCloseTo(1.25, 5);
+    expect(outF32[1]).toBeCloseTo(-0.5, 5);
+    expect(outF32[2]).toBeCloseTo(2.0, 5);
+    expect((outU32[7] >>> 16) & 63).toBe(5);
+
+    const sh3 = new Float32Array(45);
+    sh3[0] = 0.5;
+    sh3[15] = -0.25;
+    sh3[30] = 0.125;
+    const packedSh = packShRestInterleavedHalf(sh3, 1, 3);
+    expect(packedSh.length).toBe(23);
+    expect(packedSh[0]).toBe(packHalf2x16(0.5, -0.25));
   });
 });

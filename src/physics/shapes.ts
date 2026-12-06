@@ -31,10 +31,10 @@ export interface ProxyMeshBuffers {
 }
 
 export const VIRTUAL_OBJECT_LABELS: Record<VirtualObjectKind, string> = {
-  'chrome-sphere': '铬金属球',
-  'ceramic-torus': '哑光陶瓷环结',
-  'copper-cube': '拉丝铜方块',
-  'prism-bot': '析光小机甲',
+  'chrome-sphere': '镜面铬球',
+  'ceramic-torus': '陶瓷环结',
+  'copper-cube': '拉丝铜块',
+  'prism-bot': '棱镜机甲',
 };
 
 export function createUnitSphereMesh(lonSegments = 32, latSegments = 20): {

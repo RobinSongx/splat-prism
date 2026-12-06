@@ -8,19 +8,23 @@ export class GpuRadixSorter {
   private prefixTotalsPipeline: GPUComputePipeline;
   private scatterPipeline: GPUComputePipeline;
 
-  private pass0Uniform: GPUBuffer;
-  private pass1Uniform: GPUBuffer;
+  private passUniforms: GPUBuffer[];
   private tileOffsetsBuf: GPUBuffer | null = null;
   private bucketTotalsBuf: GPUBuffer;
   private keysTmpBuf: GPUBuffer | null = null;
   private valsTmpBuf: GPUBuffer | null = null;
+
+  private cachedBgs: GPUBindGroup[] | null = null;
+  private cachedDrawArgs: GPUBuffer | null = null;
+  private cachedKeys: GPUBuffer | null = null;
+  private cachedVals: GPUBuffer | null = null;
 
   private capacity = 0;
   private numTiles = 1;
 
   constructor(device: GPUDevice) {
     this.device = device;
-    const module = device.createShaderModule({ label: 'radixSort', code: radixSortWgsl });
+    const module = device.createShaderModule({ label: 'radixSort4BitPopcnt', code: radixSortWgsl });
 
     this.bindGroupLayout = device.createBindGroupLayout({
       label: 'radixSortBGL',
@@ -58,16 +62,14 @@ export class GpuRadixSorter {
       compute: { module, entryPoint: 'scatterPass' },
     });
 
-    this.pass0Uniform = device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.pass1Uniform = device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
+    this.passUniforms = [0, 4, 8, 12].map(() =>
+      device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      }),
+    );
     this.bucketTotalsBuf = device.createBuffer({
-      size: 256 * 4,
+      size: 16 * 4,
       usage: GPUBufferUsage.STORAGE,
     });
   }
@@ -82,13 +84,15 @@ export class GpuRadixSorter {
     this.tileOffsetsBuf?.destroy();
     this.keysTmpBuf?.destroy();
     this.valsTmpBuf?.destroy();
+    this.cachedBgs = null;
 
     this.capacity = safeMax;
     this.numTiles = tiles;
 
+    // Only 16 buckets -> 16 * tiles * 4 bytes (~500 KB at 2M splats, L2-resident)
     this.tileOffsetsBuf = this.device.createBuffer({
       label: 'radixTileOffsets',
-      size: 256 * tiles * 4,
+      size: 16 * tiles * 4,
       usage: GPUBufferUsage.STORAGE,
     });
     this.keysTmpBuf = this.device.createBuffer({
@@ -102,14 +106,67 @@ export class GpuRadixSorter {
       usage: GPUBufferUsage.STORAGE,
     });
 
-    this.device.queue.writeBuffer(this.pass0Uniform, 0, new Uint32Array([0, tiles, 0, 0]));
-    this.device.queue.writeBuffer(this.pass1Uniform, 0, new Uint32Array([8, tiles, 0, 0]));
+    const shifts = [0, 4, 8, 12];
+    for (let i = 0; i < 4; i++) {
+      this.device.queue.writeBuffer(this.passUniforms[i], 0, new Uint32Array([shifts[i], tiles, 0, 0]));
+    }
+  }
+
+  private getBindGroups(
+    drawArgsBuf: GPUBuffer,
+    keysBuf: GPUBuffer,
+    valsBuf: GPUBuffer,
+  ): GPUBindGroup[] {
+    if (
+      this.cachedBgs &&
+      this.cachedDrawArgs === drawArgsBuf &&
+      this.cachedKeys === keysBuf &&
+      this.cachedVals === valsBuf
+    ) {
+      return this.cachedBgs;
+    }
+
+    const makeBg = (
+      passIdx: number,
+      kIn: GPUBuffer,
+      vIn: GPUBuffer,
+      kOut: GPUBuffer,
+      vOut: GPUBuffer,
+    ) =>
+      this.device.createBindGroup({
+        layout: this.bindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.passUniforms[passIdx] } },
+          { binding: 1, resource: { buffer: drawArgsBuf } },
+          { binding: 2, resource: { buffer: kIn } },
+          { binding: 3, resource: { buffer: vIn } },
+          { binding: 4, resource: { buffer: kOut } },
+          { binding: 5, resource: { buffer: vOut } },
+          { binding: 6, resource: { buffer: this.tileOffsetsBuf! } },
+          { binding: 7, resource: { buffer: this.bucketTotalsBuf } },
+        ],
+      });
+
+    const kt = this.keysTmpBuf!;
+    const vt = this.valsTmpBuf!;
+    this.cachedBgs = [
+      makeBg(0, keysBuf, valsBuf, kt, vt),
+      makeBg(1, kt, vt, keysBuf, valsBuf),
+      makeBg(2, keysBuf, valsBuf, kt, vt),
+      makeBg(3, kt, vt, keysBuf, valsBuf),
+    ];
+    this.cachedDrawArgs = drawArgsBuf;
+    this.cachedKeys = keysBuf;
+    this.cachedVals = valsBuf;
+    return this.cachedBgs;
   }
 
   /**
-   * Executes 2-pass 8-bit GPU Radix Sort in place:
-   * Pass 0 (bits 0..7): keysBuf/valsBuf -> tmp
-   * Pass 1 (bits 8..15): tmp -> keysBuf/valsBuf
+   * Executes 4-pass 4-bit POPCNT GPU Radix Sort in place:
+   * Pass 0 (bits 0..3):   in  -> tmp
+   * Pass 1 (bits 4..7):   tmp -> in
+   * Pass 2 (bits 8..11):  in  -> tmp
+   * Pass 3 (bits 12..15): tmp -> in
    */
   encode(
     encoder: GPUCommandEncoder,
@@ -122,70 +179,33 @@ export class GpuRadixSorter {
     this.ensureCapacity(maxSplats);
     if (!this.tileOffsetsBuf || !this.keysTmpBuf || !this.valsTmpBuf) return;
 
-    const bg0 = this.device.createBindGroup({
-      layout: this.bindGroupLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.pass0Uniform } },
-        { binding: 1, resource: { buffer: drawArgsBuf } },
-        { binding: 2, resource: { buffer: keysBuf } },
-        { binding: 3, resource: { buffer: valsBuf } },
-        { binding: 4, resource: { buffer: this.keysTmpBuf } },
-        { binding: 5, resource: { buffer: this.valsTmpBuf } },
-        { binding: 6, resource: { buffer: this.tileOffsetsBuf } },
-        { binding: 7, resource: { buffer: this.bucketTotalsBuf } },
-      ],
-    });
-
-    const bg1 = this.device.createBindGroup({
-      layout: this.bindGroupLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.pass1Uniform } },
-        { binding: 1, resource: { buffer: drawArgsBuf } },
-        { binding: 2, resource: { buffer: this.keysTmpBuf } },
-        { binding: 3, resource: { buffer: this.valsTmpBuf } },
-        { binding: 4, resource: { buffer: keysBuf } },
-        { binding: 5, resource: { buffer: valsBuf } },
-        { binding: 6, resource: { buffer: this.tileOffsetsBuf } },
-        { binding: 7, resource: { buffer: this.bucketTotalsBuf } },
-      ],
-    });
-
+    const bgs = this.getBindGroups(drawArgsBuf, keysBuf, valsBuf);
     const pass = encoder.beginComputePass({
-      label: 'gpuRadixSort2Pass',
+      label: 'gpuRadixSort4PassPopcnt',
       timestampWrites,
     });
 
-    // Pass 0: low 8 bits
-    pass.setBindGroup(0, bg0);
-    pass.setPipeline(this.histogramPipeline);
-    pass.dispatchWorkgroups(this.numTiles);
-    pass.setPipeline(this.prefixTilesPipeline);
-    pass.dispatchWorkgroups(256);
-    pass.setPipeline(this.prefixTotalsPipeline);
-    pass.dispatchWorkgroups(1);
-    pass.setPipeline(this.scatterPipeline);
-    pass.dispatchWorkgroups(this.numTiles);
-
-    // Pass 1: high 8 bits
-    pass.setBindGroup(0, bg1);
-    pass.setPipeline(this.histogramPipeline);
-    pass.dispatchWorkgroups(this.numTiles);
-    pass.setPipeline(this.prefixTilesPipeline);
-    pass.dispatchWorkgroups(256);
-    pass.setPipeline(this.prefixTotalsPipeline);
-    pass.dispatchWorkgroups(1);
-    pass.setPipeline(this.scatterPipeline);
-    pass.dispatchWorkgroups(this.numTiles);
+    for (let i = 0; i < 4; i++) {
+      pass.setBindGroup(0, bgs[i]);
+      pass.setPipeline(this.histogramPipeline);
+      pass.dispatchWorkgroups(this.numTiles);
+      pass.setPipeline(this.prefixTilesPipeline);
+      pass.dispatchWorkgroups(16);
+      pass.setPipeline(this.prefixTotalsPipeline);
+      pass.dispatchWorkgroups(1);
+      pass.setPipeline(this.scatterPipeline);
+      pass.dispatchWorkgroups(this.numTiles);
+    }
 
     pass.end();
   }
 
   destroy(): void {
-    this.pass0Uniform.destroy();
-    this.pass1Uniform.destroy();
+    for (const u of this.passUniforms) u.destroy();
     this.tileOffsetsBuf?.destroy();
     this.bucketTotalsBuf.destroy();
     this.keysTmpBuf?.destroy();
     this.valsTmpBuf?.destroy();
+    this.cachedBgs = null;
   }
 }

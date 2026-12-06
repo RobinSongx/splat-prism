@@ -33,20 +33,20 @@ export const DEMO_PRESETS: DemoPresetMeta[] = [
   {
     id: 'occlusion-bounce',
     badge: '01',
-    label: '虚实遮挡与弹跳',
-    description: '虚拟 PBR 物体滚穿木支架下方并躲在陶瓷杯与绿植后，可切换 Occlusion X-Ray / 环境网格遮挡对比',
+    label: '遮挡与物理',
+    description: '展示 3DGS 深度遮挡、刚体碰撞与双向阴影',
   },
   {
     id: 'lighting-probe',
     badge: '02',
-    label: '借光投影与探针',
-    description: '在线 64×64×6 Cubemap → L2 SH 与主光源估计，实时驱动金属反射、漫反射 IBL 与双向阴影',
+    label: '光照探针',
+    description: '实时采样 64×64×6 Cubemap 估计 L2 球谐光照与主光源',
   },
   {
     id: 'semantic-slice',
     badge: '03',
-    label: '语义点消与剖切',
-    description: '隐藏真实陶瓷杯并原位落下虚拟替代物（碰撞体 1:1 联动），同时开启全息发光空间剖切面',
+    label: '语义与剖切',
+    description: '演示语义隐藏（联动碰撞体禁用）与空间平面剖切',
   },
 ];
 
@@ -106,7 +106,7 @@ export function applyDemoPreset(
       slice: { ...targetSlice },
       autoSweepSlice: false,
       probePos: [...scene.defaultLightProbe],
-      toast: '剧本 01：已投放虚拟体展示 3DGS 精确深度遮挡、木桥下双向阴影与桌面物理碰撞',
+      toast: '已切换至「遮挡与物理」：启用 3DGS 深度遮挡与刚体碰撞',
     };
   }
 
@@ -132,7 +132,7 @@ export function applyDemoPreset(
       slice: { ...targetSlice },
       autoSweepSlice: false,
       probePos,
-      toast: '剧本 02：L2 球谐光照球与主光射线已开启，可点选场景移动探针或开关“光照估计”对比',
+      toast: '已切换至「光照探针」：显示 L2 球谐探针与主光方向',
     };
   }
 
@@ -172,6 +172,6 @@ export function applyDemoPreset(
     slice: { ...targetSlice },
     autoSweepSlice: true,
     probePos: [...scene.defaultLightProbe],
-    toast: '剧本 03：真实马克杯已语义隐藏（碰撞体同步禁用）并原位落入虚拟体，全息剖切面扫掠中',
+    toast: '已切换至「语义与剖切」：已隐藏马克杯并开启平面剖切',
   };
 }

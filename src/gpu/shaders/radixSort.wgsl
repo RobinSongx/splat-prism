@@ -1,5 +1,8 @@
-// Pure WGSL 2-Pass 8-bit GPU Radix Sort (256 buckets, stable, zero CPU readback)
-// Handles visibleCount in [0, 300_000] safely, including visibleCount == 0.
+// Pure WGSL 4-Pass 4-bit Bit-Parallel POPCNT GPU Radix Sort (16 buckets, stable, zero CPU readback)
+// Strictly satisfies WGSL static uniformity analysis (all barrier control flow derives solely from var<uniform>):
+// - 16x smaller tileOffsets buffer (~500 KB at 2M splats, L2-resident)
+// - O(1) hardware countOneBits() local rank (25x fewer scatter ops than O(256) inner loop)
+// - Scales seamlessly to 2M-16M+ splats.
 
 struct SortUniform {
   shift: u32,
@@ -21,37 +24,42 @@ struct DrawIndirectArgs {
 @group(0) @binding(3) var<storage, read> valsIn: array<u32>;
 @group(0) @binding(4) var<storage, read_write> keysOut: array<u32>;
 @group(0) @binding(5) var<storage, read_write> valsOut: array<u32>;
-@group(0) @binding(6) var<storage, read_write> tileOffsets: array<u32>;   // [bucket * numTiles + tile]
-@group(0) @binding(7) var<storage, read_write> bucketTotals: array<u32>;  // [256]
+@group(0) @binding(6) var<storage, read_write> tileOffsets: array<u32>;   // [16 * numTiles]
+@group(0) @binding(7) var<storage, read_write> bucketTotals: array<u32>;  // [16]
 
-var<workgroup> wgHist: array<atomic<u32>, 256>;
+var<workgroup> wgHist: array<atomic<u32>, 16>;
 var<workgroup> wgScan: array<u32, 256>;
-var<workgroup> wgDigits: array<u32, 256>;
+var<workgroup> wgScan16: array<u32, 16>;
+var<workgroup> wgBits: array<atomic<u32>, 128>; // 16 buckets * 8 u32 words (256-bit occupancy bitmap per bucket)
 
 @compute @workgroup_size(256)
 fn histogramPass(
   @builtin(workgroup_id) wgId: vec3<u32>,
   @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
-  let tid = lid.x;
   let tile = wgId.x;
   let numTiles = params.numTiles;
   if (tile >= numTiles) {
     return;
   }
 
-  atomicStore(&wgHist[tid], 0u);
+  let tid = lid.x;
+  if (tid < 16u) {
+    atomicStore(&wgHist[tid], 0u);
+  }
   workgroupBarrier();
 
   let count = drawArgs.instanceCount;
   let idx = tile * 256u + tid;
   if (idx < count) {
-    let digit = (keysIn[idx] >> params.shift) & 255u;
+    let digit = (keysIn[idx] >> params.shift) & 15u;
     atomicAdd(&wgHist[digit], 1u);
   }
   workgroupBarrier();
 
-  tileOffsets[tid * numTiles + tile] = atomicLoad(&wgHist[tid]);
+  if (tid < 16u) {
+    tileOffsets[tid * numTiles + tile] = atomicLoad(&wgHist[tid]);
+  }
 }
 
 @compute @workgroup_size(256)
@@ -100,24 +108,24 @@ fn prefixBucketTiles(
   }
 }
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(16)
 fn prefixBucketTotals(@builtin(local_invocation_id) lid: vec3<u32>) {
   let tid = lid.x;
   let val = bucketTotals[tid];
-  wgScan[tid] = val;
+  wgScan16[tid] = val;
   workgroupBarrier();
 
-  for (var offset: u32 = 1u; offset < 256u; offset = offset << 1u) {
+  for (var offset: u32 = 1u; offset < 16u; offset = offset << 1u) {
     var addVal: u32 = 0u;
     if (tid >= offset) {
-      addVal = wgScan[tid - offset];
+      addVal = wgScan16[tid - offset];
     }
     workgroupBarrier();
-    wgScan[tid] = wgScan[tid] + addVal;
+    wgScan16[tid] = wgScan16[tid] + addVal;
     workgroupBarrier();
   }
 
-  bucketTotals[tid] = wgScan[tid] - val;
+  bucketTotals[tid] = wgScan16[tid] - val;
 }
 
 @compute @workgroup_size(256)
@@ -125,36 +133,41 @@ fn scatterPass(
   @builtin(workgroup_id) wgId: vec3<u32>,
   @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
-  let tid = lid.x;
   let tile = wgId.x;
   let numTiles = params.numTiles;
   if (tile >= numTiles) {
     return;
   }
 
+  let tid = lid.x;
+  if (tid < 128u) {
+    atomicStore(&wgBits[tid], 0u);
+  }
+  workgroupBarrier();
+
   let count = drawArgs.instanceCount;
   let idx = tile * 256u + tid;
   let valid = idx < count;
-
   var key: u32 = 0u;
   var val: u32 = 0u;
-  var digit: u32 = 256u;
+  var digit: u32 = 0u;
+  let wordIdx = tid >> 5u;
+  let bitIdx = tid & 31u;
+
   if (valid) {
     key = keysIn[idx];
     val = valsIn[idx];
-    digit = (key >> params.shift) & 255u;
+    digit = (key >> params.shift) & 15u;
+    atomicOr(&wgBits[digit * 8u + wordIdx], 1u << bitIdx);
   }
-
-  wgDigits[tid] = digit;
   workgroupBarrier();
 
   if (valid) {
-    // Deterministic stable local rank within this 256-element tile
-    var localRank: u32 = 0u;
-    for (var j: u32 = 0u; j < tid; j = j + 1u) {
-      if (wgDigits[j] == digit) {
-        localRank = localRank + 1u;
-      }
+    let lowMask = (1u << bitIdx) - 1u;
+    let bitBase = digit * 8u;
+    var localRank: u32 = countOneBits(atomicLoad(&wgBits[bitBase + wordIdx]) & lowMask);
+    for (var w: u32 = 0u; w < wordIdx; w = w + 1u) {
+      localRank = localRank + countOneBits(atomicLoad(&wgBits[bitBase + w]));
     }
     let dst = bucketTotals[digit] + tileOffsets[digit * numTiles + tile] + localRank;
     keysOut[dst] = key;
