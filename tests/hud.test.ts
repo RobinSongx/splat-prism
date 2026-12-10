@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getAxisSnapAngles, projectGizmoAxes } from '../src/app/gizmo';
 import { escapeHtml } from '../src/app/hud';
 import { getStrings, localizeSemanticName } from '../src/app/i18n';
 import { ICONS } from '../src/app/icons';
@@ -52,5 +53,21 @@ describe('HUD HTML escaping safety and copy hygiene', () => {
     expect(localizeSemanticName('Studio Desk', 1, '马克杯', 'zh')).toBe('马克杯');
     expect(localizeSemanticName('external.ply', 0, '背景与地面', 'en')).toBe('Floor & Backdrop');
     expect(localizeSemanticName('external.ply', 2, '前景对象 #2', 'en')).toBe('Object #2');
+  });
+
+  it('projects 3D XYZ orientation gizmo axes back-to-front matching OrbitCamera basis', () => {
+    const nodes = projectGizmoAxes(0, 0, 36, 22);
+    expect(nodes.length).toBe(6);
+    // Back-to-front depth sort: -z farthest (-1), +z closest (+1)
+    expect(nodes[0].id).toBe('-z');
+    expect(nodes[5].id).toBe('z');
+    const posX = nodes.find((n) => n.id === 'x')!;
+    const posY = nodes.find((n) => n.id === 'y')!;
+    expect(posX.x).toBeCloseTo(58, 3);
+    expect(posX.y).toBeCloseTo(36, 3);
+    expect(posY.x).toBeCloseTo(36, 3);
+    expect(posY.y).toBeCloseTo(14, 3);
+    expect(getAxisSnapAngles('x').yaw).toBeCloseTo(Math.PI * 0.5, 4);
+    expect(getAxisSnapAngles('y').pitch).toBeGreaterThan(1.3);
   });
 });

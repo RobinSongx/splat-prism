@@ -11,16 +11,20 @@
 </p>
 
 <p>
+  <a href="https://splat-prism.vercel.app">
+    <img src="https://img.shields.io/badge/Live_Demo-splat--prism.vercel.app-6366f1?style=for-the-badge" alt="Live Demo" />
+  </a>
   <img src="https://img.shields.io/badge/Engine-Native_WebGPU_%C2%B7_WGSL-0ea5e9?style=for-the-badge" alt="Native WebGPU WGSL" />
   <img src="https://img.shields.io/badge/3D_Deps-Zero_Engine-10b981?style=for-the-badge" alt="Zero 3D Engine Dependencies" />
-  <img src="https://img.shields.io/badge/Scale-1M%E2%80%933M%2B_Splats-6366f1?style=for-the-badge" alt="1M-3M+ Full-Resolution Splats" />
-  <img src="https://img.shields.io/badge/Bundle-~64_KB_gzip-111827?style=for-the-badge" alt="Bundle ~64 KB gzip" />
+  <img src="https://img.shields.io/badge/Scale-1M%E2%80%933M%2B_Splats-18181b?style=for-the-badge" alt="1M-3M+ Full-Resolution Splats" />
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge" alt="MIT License" />
   </a>
 </p>
 
 <p>
+  <strong><a href="https://splat-prism.vercel.app">Launch Live Demo</a></strong>
+  &nbsp;·&nbsp;
   <a href="#highlights">Highlights</a>
   &nbsp;·&nbsp;
   <a href="#interactive-presets">Presets</a>
@@ -41,26 +45,26 @@
 ---
 
 <p align="center">
-  <img src="./docs/screenshots/preset1-mr-occlusion.png" width="49%" alt="Preset 01: 3DGS Depth Occlusion, Bidirectional Shadows and 120 Hz Physics" />
-  <img src="./docs/screenshots/preset2-lighting-probe.png" width="49%" alt="Preset 02: Live 64x64x6 Cubemap to L2 Spherical Harmonics & Key-Light Probe" />
+  <a href="https://splat-prism.vercel.app"><img src="./docs/screenshots/preset1-mr-occlusion.png" width="49%" alt="Preset 01: 3DGS Depth Occlusion, Bidirectional Shadows and 120 Hz Physics" /></a>
+  <a href="https://splat-prism.vercel.app"><img src="./docs/screenshots/preset2-lighting-probe.png" width="49%" alt="Preset 02: Live 64x64x6 Cubemap to L2 Spherical Harmonics & Key-Light Probe" /></a>
 </p>
 <p align="center">
-  <img src="./docs/screenshots/preset3-semantic-slice.png" width="49%" alt="Preset 03: 1:1 Semantic Object Hiding and Holographic Spatial Slicing" />
-  <img src="./docs/screenshots/debug-occlusion-xray.png" width="49%" alt="Diagnostic Channel: Occlusion X-Ray Revealing Depth-Occluded Virtual Objects" />
+  <a href="https://splat-prism.vercel.app"><img src="./docs/screenshots/preset3-semantic-slice.png" width="49%" alt="Preset 03: 1:1 Semantic Object Hiding and Holographic Spatial Slicing" /></a>
+  <a href="https://splat-prism.vercel.app"><img src="./docs/screenshots/debug-occlusion-xray.png" width="49%" alt="Diagnostic Channel: Occlusion X-Ray Revealing Depth-Occluded Virtual Objects" /></a>
 </p>
 
 <p align="center">
-  <em>Built-in deterministic 119K-splat Studio Desk rendered natively at Retina 2× DPR in WebGPU — drop any <code>.ply</code>, <code>.splat</code>, <code>.spz</code>, or <code>.sog</code> scan to explore your own scenes.</em>
+  <em>Click any preview above to launch live at <a href="https://splat-prism.vercel.app">splat-prism.vercel.app</a> — rendered natively at Retina 2× DPR in WebGPU, or drag &amp; drop any <code>.ply</code>, <code>.splat</code>, <code>.spz</code>, or <code>.sog</code> scan.</em>
 </p>
 
 ---
 
 ## Highlights
 
-- **Million-Scale Native WebGPU, Zero Engine Bloat** — Written directly on WebGPU and WGSL with no Three.js, Babylon.js, or compression packages (`~64 KB` gzip total). Compact 32-byte `SplatRaw` / `ProjectedSplat` storage layouts, IEEE-754 `f16` RGB-interleaved SH (degrees 0–3), 4-Pass 4-bit POPCNT (`countOneBits`) GPU Radix Sort, and up to 1 GB GPU storage buffer negotiation enable **1M–3M+ splat** rendering at 100% resolution with Mip-Splatting EWA opacity compensation.
+- **Million-Scale Native WebGPU, Zero Engine Bloat** — Written directly on WebGPU and WGSL with no Three.js, Babylon.js, or compression packages (`~67 KB` gzip total). Compact 32-byte `SplatRaw` / `ProjectedSplat` storage layouts, IEEE-754 `f16` RGB-interleaved SH (degrees 0–3), 4-Pass 4-bit POPCNT (`countOneBits`) GPU Radix Sort, and up to 1 GB GPU storage buffer negotiation enable **1M–3M+ splat** rendering at 100% resolution with Mip-Splatting EWA opacity compensation.
 - **Bidirectional MR Occlusion & 120 Hz Semantic Physics** — Virtual Cook-Torrance GGX PBR meshes are depth-tested per splat against the 3DGS layer, with one-click A/B/C occlusion switching (`3DGS Depth` / `Proxy Mesh` / `Off`) and an integrated 120 Hz rigid-body solver coupled 1:1 with scene planes and semantic proxy colliders.
 - **Live Cubemap → L2 SH Lighting & Bidirectional Shadows** — Captures a real-time `64×64×6` floating-point cubemap from a movable 3D probe and reduces it via WGSL compute into L2 spherical harmonics (9 bands) plus dominant key-light direction, color, and shadow strength—driving mirror reflections, diffuse IBL, depth-reconstructed 3DGS shadow catching, and real-to-virtual shadows.
-- **Zero-Config Multi-Format Import & Bilingual Glass Workbench** — Drag and drop `.ply`, `.splat`, `.spz` (v1–v3), or `.sog` (v1–v3) files directly onto the viewport for 32 MB chunked streaming decode, outlier-robust normalization, RANSAC floor fitting, zero-GC voxel clustering, one-click vertical flip, and instant zero-reload **EN / 中文** switching.
+- **Zero-Config Multi-Format Import & Obsidian 3D Studio UI** — Drag and drop `.ply`, `.splat`, `.spz` (v1–v3), or `.sog` (v1–v3) files directly onto the viewport for 32 MB chunked streaming decode, outlier-robust normalization, RANSAC floor fitting, zero-GC voxel clustering, and one-click vertical flip—paired with a searchable outliner, collapsible inspector, live interactive 3D XYZ orientation gizmo, and zero-reload **EN / 中文** switching.
 
 ---
 
@@ -184,9 +188,9 @@ Open `http://localhost:5173` in a WebGPU-enabled browser.
 ### Test & Build
 
 ```bash
-npm test          # Run all 9 Vitest suites (44 unit tests)
+npm test          # Run all 9 Vitest suites (45 unit tests)
 npm run typecheck # Strict TypeScript verification (tsc --noEmit)
-npm run build     # Production static bundle -> dist/ (~64 KB gzip)
+npm run build     # Production static bundle -> dist/ (~67 KB gzip)
 npm run preview   # Preview production build locally
 ```
 
@@ -240,7 +244,7 @@ splat-prism/
 ├── docs/screenshots/               # Live WebGPU captured visuals
 ├── src/
 │   ├── main.ts                     # Bootstrap, HMR/unload GPU cleanup & WebGPU fallback
-│   ├── styles/app.css              # Gossamer-inspired glassmorphic HUD & per-preset themes
+│   ├── styles/app.css              # Obsidian monochrome 3D studio UI & motion tokens
 │   ├── math/                       # Right-handed Y-up WebGPU [0,1] matrices, quats & L2 SH
 │   ├── camera/                     # Damped Orbit / Pan / Zoom / WASD camera
 │   ├── physics/                    # Procedural PBR geometries & 120 Hz rigid-body solver
@@ -259,11 +263,12 @@ splat-prism/
 │   │   └── shaders/                # 7 hand-authored WGSL compute, raster & composite shaders
 │   └── app/
 │       ├── controller.ts           # Render loop, pointer raycast router & scene lifecycle
-│       ├── hud.ts                  # Minimal floating pills, inspector dock & telemetry
+│       ├── gizmo.ts                # 60 FPS 3D XYZ orientation gizmo projection & axis snap
+│       ├── hud.ts                  # Outliner, floating toolbar, accordion inspector & gizmo
 │       ├── i18n.ts                 # Zero-reload EN / 中文 dictionary & locale persistence
 │       ├── icons.ts                # Zero-dependency 24x24 inline SVG icon set
 │       └── presets.ts              # Built-in MR showcase presets
-└── tests/                          # 9 Vitest suites (44 unit tests)
+└── tests/                          # 9 Vitest suites (45 unit tests)
 ```
 
 ---

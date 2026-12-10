@@ -20,6 +20,7 @@ import {
   type SemanticClassState,
   type SliceParams,
 } from '../scene/types';
+import { getAxisSnapAngles, type AxisSnapId } from './gizmo';
 import {
   detectInitialLocale,
   getStrings,
@@ -84,7 +85,10 @@ export class AppController {
   private onStateChange?: (snap: AppSnapshot) => void;
   private onTelemetry?: (t: GpuTelemetry) => void;
   private onToast?: (message: string, level?: 'info' | 'warning') => void;
+  private onCameraChange?: (yaw: number, pitch: number) => void;
   private lastTelemetryEmitMs = 0;
+  private lastGizmoYaw = Number.NaN;
+  private lastGizmoPitch = Number.NaN;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -93,6 +97,7 @@ export class AppController {
       onStateChange?: (snap: AppSnapshot) => void;
       onTelemetry?: (t: GpuTelemetry) => void;
       onToast?: (message: string, level?: 'info' | 'warning') => void;
+      onCameraChange?: (yaw: number, pitch: number) => void;
     },
   ) {
     this.canvas = canvas;
@@ -100,6 +105,7 @@ export class AppController {
     this.onStateChange = callbacks.onStateChange;
     this.onTelemetry = callbacks.onTelemetry;
     this.onToast = callbacks.onToast;
+    this.onCameraChange = callbacks.onCameraChange;
 
     this.scene = generateStudioDeskScene();
     this.semanticStates = createInitialSemanticStates(this.scene.semantics);
@@ -121,6 +127,14 @@ export class AppController {
       this.lastTickMs = now;
 
       this.camera.update(dt);
+      if (
+        Math.abs(this.camera.yaw - this.lastGizmoYaw) > 1e-4 ||
+        Math.abs(this.camera.pitch - this.lastGizmoPitch) > 1e-4
+      ) {
+        this.lastGizmoYaw = this.camera.yaw;
+        this.lastGizmoPitch = this.camera.pitch;
+        this.onCameraChange?.(this.camera.yaw, this.camera.pitch);
+      }
       this.physics.step(dt);
 
       if (this.autoSweepSlice && this.slice.mode === 'plane') {
@@ -294,6 +308,15 @@ export class AppController {
 
   resetCamera(): void {
     this.camera.reset(false);
+  }
+
+  getCameraAngles(): { yaw: number; pitch: number } {
+    return { yaw: this.camera.yaw, pitch: this.camera.pitch };
+  }
+
+  snapCameraAxis(axis: AxisSnapId): void {
+    const { yaw, pitch } = getAxisSnapAngles(axis);
+    this.camera.setPose(this.scene.defaultCamera.target, yaw, pitch, this.camera.distance, false);
   }
 
   selectSemantic(id: number | null): void {

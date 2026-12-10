@@ -41,11 +41,26 @@ export interface UiStrings {
   dockTitle: string;
   collapsePanelTitle: string;
   expandPanelTitle: string;
+  collapseOutlinerTitle: string;
+  expandOutlinerTitle: string;
+  searchPlaceholder: string;
+  searchEmpty: string;
+  outlinerPresets: string;
+  outlinerObjects: string;
+  accRender: string;
+  accLighting: string;
+  accSlice: string;
   secViews: string;
   secInteraction: string;
+  secVirtualMesh: string;
   secLighting: string;
   secSemantics: string;
   secSlice: string;
+  toggleOn: string;
+  toggleOff: string;
+  flipYBtn: string;
+  defaultSceneBtn: string;
+  gizmoTitle: string;
   depthMax: string;
   spawnBtn: string;
   spawnTitle: string;
@@ -105,14 +120,29 @@ const ZH: UiStrings = {
   defaultSceneTitle: '返回默认场景',
   langSwitchLabel: 'EN',
   langSwitchTitle: 'Switch to English',
-  dockTitle: '渲染与调试',
-  collapsePanelTitle: '收起面板',
-  expandPanelTitle: '展开面板',
+  dockTitle: '检查器',
+  collapsePanelTitle: '收起检查器',
+  expandPanelTitle: '展开检查器',
+  collapseOutlinerTitle: '收起大纲',
+  expandOutlinerTitle: '展开大纲',
+  searchPlaceholder: '搜索语义对象…',
+  searchEmpty: '无匹配对象',
+  outlinerPresets: '场景预设',
+  outlinerObjects: '语义对象',
+  accRender: '渲染设置',
+  accLighting: '光照与环境',
+  accSlice: '空间剖切',
   secViews: '渲染视图',
   secInteraction: '交互与遮挡',
-  secLighting: 'SH 光照估计',
+  secVirtualMesh: '虚拟物体',
+  secLighting: '实时光照估计',
   secSemantics: '语义编辑',
-  secSlice: '空间剖切',
+  secSlice: '剖切模式',
+  toggleOn: '开启',
+  toggleOff: '关闭',
+  flipYBtn: '垂直翻转',
+  defaultSceneBtn: '默认场景',
+  gizmoTitle: '点击坐标轴对齐视角',
   depthMax: '深度上限',
   spawnBtn: '投放',
   spawnTitle: '投放虚拟体 (Space)',
@@ -228,13 +258,28 @@ const EN: UiStrings = {
   langSwitchLabel: '中',
   langSwitchTitle: '切换为中文',
   dockTitle: 'Inspector',
-  collapsePanelTitle: 'Collapse Panel',
-  expandPanelTitle: 'Expand Panel',
-  secViews: 'Views',
-  secInteraction: 'Interaction & Occlusion',
-  secLighting: 'SH Lighting',
+  collapsePanelTitle: 'Collapse Inspector',
+  expandPanelTitle: 'Expand Inspector',
+  collapseOutlinerTitle: 'Collapse Outliner',
+  expandOutlinerTitle: 'Expand Outliner',
+  searchPlaceholder: 'Search objects…',
+  searchEmpty: 'No matching objects',
+  outlinerPresets: 'Presets',
+  outlinerObjects: 'Objects',
+  accRender: 'Scene settings',
+  accLighting: 'Lighting & probe',
+  accSlice: 'Spatial slice',
+  secViews: 'View channel',
+  secInteraction: 'Interaction & occlusion',
+  secVirtualMesh: 'Virtual mesh',
+  secLighting: 'Live SH lighting',
   secSemantics: 'Semantics',
-  secSlice: 'Spatial Slice',
+  secSlice: 'Slice mode',
+  toggleOn: 'On',
+  toggleOff: 'Off',
+  flipYBtn: 'Flip Y',
+  defaultSceneBtn: 'Studio Desk',
+  gizmoTitle: 'Click axis to snap camera',
   depthMax: 'Max Depth',
   spawnBtn: 'Spawn',
   spawnTitle: 'Spawn Virtual Object (Space)',

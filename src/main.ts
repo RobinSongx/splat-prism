@@ -35,9 +35,12 @@ async function bootstrap(): Promise<void> {
       onStateChange: (snap) => hud.render(snap),
       onTelemetry: (t) => hud.updateTelemetry(t),
       onToast: (msg, level) => hud.showToast(msg, level),
+      onCameraChange: (yaw, pitch) => hud.updateAxisGizmo(yaw, pitch),
     });
     hud = new SplatPrismHud(hudRoot, controller);
     hud.render(controller.getSnapshot());
+    const initAngles = controller.getCameraAngles();
+    hud.updateAxisGizmo(initAngles.yaw, initAngles.pitch);
     let cleanedUp = false;
     const cleanup = () => {
       if (cleanedUp) return;

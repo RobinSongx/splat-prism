@@ -10,16 +10,20 @@
 </p>
 
 <p>
+  <a href="https://splat-prism.vercel.app">
+    <img src="https://img.shields.io/badge/Live_Demo-splat--prism.vercel.app-6366f1?style=for-the-badge" alt="在线体验" />
+  </a>
   <img src="https://img.shields.io/badge/Engine-Native_WebGPU_%C2%B7_WGSL-0ea5e9?style=for-the-badge" alt="Native WebGPU WGSL" />
   <img src="https://img.shields.io/badge/3D_Deps-Zero_Engine-10b981?style=for-the-badge" alt="零 3D 引擎依赖" />
-  <img src="https://img.shields.io/badge/Scale-1M%E2%80%933M%2B_Splats-6366f1?style=for-the-badge" alt="百万级全量高斯" />
-  <img src="https://img.shields.io/badge/Bundle-~64_KB_gzip-111827?style=for-the-badge" alt="生产包约 64 KB gzip" />
+  <img src="https://img.shields.io/badge/Scale-1M%E2%80%933M%2B_Splats-18181b?style=for-the-badge" alt="百万级全量高斯" />
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge" alt="MIT License" />
   </a>
 </p>
 
 <p>
+  <strong><a href="https://splat-prism.vercel.app">打开在线体验</a></strong>
+  &nbsp;·&nbsp;
   <a href="#核心亮点">核心亮点</a>
   &nbsp;·&nbsp;
   <a href="#内置演示预设">内置预设</a>
@@ -40,26 +44,26 @@
 ---
 
 <p align="center">
-  <img src="./docs/screenshots/preset1-mr-occlusion.png" width="49%" alt="预设 01：3DGS 深度遮挡、双向阴影与 120 Hz 刚体物理" />
-  <img src="./docs/screenshots/preset2-lighting-probe.png" width="49%" alt="预设 02：实时 64x64x6 Cubemap 到 L2 球谐与主光源探针" />
+  <a href="https://splat-prism.vercel.app"><img src="./docs/screenshots/preset1-mr-occlusion.png" width="49%" alt="预设 01：3DGS 深度遮挡、双向阴影与 120 Hz 刚体物理" /></a>
+  <a href="https://splat-prism.vercel.app"><img src="./docs/screenshots/preset2-lighting-probe.png" width="49%" alt="预设 02：实时 64x64x6 Cubemap 到 L2 球谐与主光源探针" /></a>
 </p>
 <p align="center">
-  <img src="./docs/screenshots/preset3-semantic-slice.png" width="49%" alt="预设 03：1:1 语义隐藏与全息空间剖切" />
-  <img src="./docs/screenshots/debug-occlusion-xray.png" width="49%" alt="诊断视图：遮挡 X-Ray 透视被真实 3DGS 遮挡的虚拟体" />
+  <a href="https://splat-prism.vercel.app"><img src="./docs/screenshots/preset3-semantic-slice.png" width="49%" alt="预设 03：1:1 语义隐藏与全息空间剖切" /></a>
+  <a href="https://splat-prism.vercel.app"><img src="./docs/screenshots/debug-occlusion-xray.png" width="49%" alt="诊断视图：遮挡 X-Ray 透视被真实 3DGS 遮挡的虚拟体" /></a>
 </p>
 
 <p align="center">
-  <em>内置确定性 119K 高斯 <code>Studio Desk</code> 场景，在 Retina 2× DPR 下由原生 WebGPU 实时渲染；拖入任意 <code>.ply</code>、<code>.splat</code>、<code>.spz</code> 或 <code>.sog</code> 文件即可探索外部扫描。</em>
+  <em>点击任意预览图即可直达 <a href="https://splat-prism.vercel.app">splat-prism.vercel.app</a> 在线体验 — 原生 WebGPU Retina 2× DPR 实时渲染，支持直接拖入 <code>.ply</code>、<code>.splat</code>、<code>.spz</code> 或 <code>.sog</code> 外部扫描。</em>
 </p>
 
 ---
 
 ## 核心亮点
 
-- **百万级原生 WebGPU，零引擎包袱** — 直接基于 WebGPU 与 WGSL 构建，不引入 Three.js、Babylon.js 或外部解压库，完整生产包仅约 `64 KB` gzip。采用 32-byte 紧凑 `SplatRaw` / `ProjectedSplat` 显存布局、IEEE-754 `f16` RGB 交织 SH 0–3 阶存储、4-Pass 4-bit POPCNT（`countOneBits`）GPU 基数排序，并自动协商最高 1 GB GPU Storage Buffer 限额，结合 Mip-Splatting EWA 不透明度补偿，实现 **100 万–300 万+** 高斯全量不抽稀渲染。
+- **百万级原生 WebGPU，零引擎包袱** — 直接基于 WebGPU 与 WGSL 构建，不引入 Three.js、Babylon.js 或外部解压库，完整生产包仅约 `67 KB` gzip。采用 32-byte 紧凑 `SplatRaw` / `ProjectedSplat` 显存布局、IEEE-754 `f16` RGB 交织 SH 0–3 阶存储、4-Pass 4-bit POPCNT（`countOneBits`）GPU 基数排序，并自动协商最高 1 GB GPU Storage Buffer 限额，结合 Mip-Splatting EWA 不透明度补偿，实现 **100 万–300 万+** 高斯全量不抽稀渲染。
 - **双向 MR 深度遮挡与 120 Hz 语义物理** — 虚拟 Cook-Torrance GGX PBR 网格与现实 3DGS 逐高斯深度混合测试，支持 `3DGS 深度` / `环境网格` / `关闭` 三种遮挡模式即时对照；内置 120 Hz TypeScript 刚体物理求解器，与场景支撑平面及语义代理碰撞盒保持 1:1 实时同步。
 - **在线 Cubemap → L2 球谐光照与双向阴影** — 从可移动 3D 探针实时捕获 `64×64×6` 浮点 Cubemap，通过 WGSL Compute 立体角加权归约输出 L2 球谐 9 阶辐照度系数与主光源方向、颜色和阴影强度，实时驱动镜面反射、漫反射 IBL、3DGS 深度重建 Shadow Catcher 以及现实→虚拟双向阴影。
-- **全格式零配置导入与双语玻璃态工作台** — 直接拖入 `.ply`、`.splat`、`.spz`（v1–v3）或 `.sog`（v1–v3）文件，通过 32 MB 分块流式解码、离群鲁棒归一化、RANSAC 主平面检测、零 GC 体素分组与一键垂直翻转完成自动适配，界面支持零刷新 **中文 / EN** 实时切换。
+- **全格式零配置导入与炭黑 3D 工作室界面** — 直接拖入 `.ply`、`.splat`、`.spz`（v1–v3）或 `.sog`（v1–v3）文件，通过 32 MB 分块流式解码、离群鲁棒归一化、RANSAC 主平面检测、零 GC 体素分组与一键垂直翻转完成自动适配；配备可搜索左侧大纲、手风琴检查器、实时交互 3D XYZ 方向 Gizmo 与零刷新 **中文 / EN** 实时切换。
 
 ---
 
@@ -183,9 +187,9 @@ npm run dev
 ### 测试与构建
 
 ```bash
-npm test          # 运行全部 9 组 Vitest 单元测试（共 44 项）
+npm test          # 运行全部 9 组 Vitest 单元测试（共 45 项）
 npm run typecheck # 严格 TypeScript 类型检查（tsc --noEmit）
-npm run build     # 构建生产静态包 -> dist/（约 64 KB gzip）
+npm run build     # 构建生产静态包 -> dist/（约 67 KB gzip）
 npm run preview   # 本地预览生产构建产物
 ```
 
@@ -239,7 +243,7 @@ splat-prism/
 ├── docs/screenshots/               # 原生 WebGPU 实拍截图
 ├── src/
 │   ├── main.ts                     # 启动入口、热重载/卸载 GPU 清理与非 WebGPU 降级页
-│   ├── styles/app.css              # Gossamer 风格玻璃态 HUD 与分预设主题色
+│   ├── styles/app.css              # 炭黑无彩色 3D 工作室 UI 与微动效 Token
 │   ├── math/                       # 右手系 Y-up WebGPU [0,1] 矩阵、四元数与 L2 球谐
 │   ├── camera/                     # 阻尼 Orbit / Pan / Zoom / WASD 相机
 │   ├── physics/                    # 程序化 PBR 几何与 120 Hz 刚体碰撞求解器
@@ -258,11 +262,12 @@ splat-prism/
 │   │   └── shaders/                # 7 个纯手写 WGSL 计算、光栅化与合成着色器
 │   └── app/
 │       ├── controller.ts           # 渲染循环、射线交互路由与场景生命周期管理
-│       ├── hud.ts                  # 极简独立悬浮胶囊、右侧调试面板与遥测条
+│       ├── gizmo.ts                # 60 FPS 3D XYZ 方向 Gizmo 投影与轴向对齐
+│       ├── hud.ts                  # 可搜索大纲、浮动工具栏、手风琴检查器与 Gizmo
 │       ├── i18n.ts                 # 零刷新 中 / EN 双语词典与本地偏好持久化
 │       ├── icons.ts                # 零依赖 24x24 内联 SVG 图标集
 │       └── presets.ts              # 内置三组 MR 演示预设
-└── tests/                          # 9 组 Vitest 单元测试（共 44 项）
+└── tests/                          # 9 组 Vitest 单元测试（共 45 项）
 ```
 
 ---
